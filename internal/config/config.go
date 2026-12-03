@@ -23,7 +23,7 @@ type Config struct {
 	// session; "none" or "" leaves tmux's bindings alone.
 	HomeKey string `toml:"home_key"`
 	// QuietSeconds is how long an agent without hooks must produce no output
-	// before it is considered to be waiting for input.
+	// before it is considered maybe waiting for input. Negative disables it.
 	QuietSeconds int `toml:"quiet_seconds"`
 	// DetectQuestions marks a finished turn whose final message ends with a
 	// question as "asked" rather than "done".
@@ -39,7 +39,7 @@ func Default() Config {
 		WorktreeDir:     "../{repo}.worktrees/{branch}",
 		DefaultAgent:    "claude",
 		HomeKey:         "h",
-		QuietSeconds:    5,
+		QuietSeconds:    -1,
 		DetectQuestions: true,
 		Agents: map[string]string{
 			"claude": "claude",
@@ -121,7 +121,11 @@ func mergeFile(cfg *Config, path string) error {
 	return nil
 }
 
+// Quiet is negative when silence detection is disabled.
 func (c Config) Quiet() time.Duration {
+	if c.QuietSeconds < 0 {
+		return -1
+	}
 	return time.Duration(c.QuietSeconds) * time.Second
 }
 

@@ -348,6 +348,7 @@ var (
 		"done":          {"✓", doneStyle},
 		"maybe-waiting": {"◌", maybeStyle},
 		"working":       {"◐", lipgloss.NewStyle().Foreground(lipgloss.Color("4"))},
+		"running":       {"◐", dimStyle},
 		"exited":        {"○", dimStyle},
 		"shell":         {"·", dimStyle},
 		"stopped":       {"○", dimStyle},

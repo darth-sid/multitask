@@ -16,6 +16,9 @@ type State string
 const (
 	StateNone    State = ""
 	StateWorking State = "working"
+	// StateRunning means the agent is alive but its state is unknown: it has
+	// no hooks (or none have fired yet) and silence detection is off.
+	StateRunning State = "running"
 	// StateNeedsInput means the agent is blocked mid-task on the user, e.g. a
 	// permission prompt or a question. It is the most urgent state.
 	StateNeedsInput State = "needs-input"
@@ -35,9 +38,10 @@ const (
 	StateExited State = "exited"
 )
 
-// ResolveState prefers what the agent's hooks reported and falls back to
-// output activity: an agent window that has been quiet for `quiet` is
-// maybe waiting for input. The returned time is when that state began.
+// ResolveState prefers what the agent's hooks reported. Otherwise, when quiet
+// is non-negative, it falls back to output activity: an agent window silent
+// for `quiet` is maybe waiting for input. The returned time is when that
+// state began.
 func ResolveState(s tmux.Session, now time.Time, quiet time.Duration) (State, time.Time) {
 	if s.AgentPane == "" {
 		return StateNone, time.Time{}
@@ -50,6 +54,9 @@ func ResolveState(s tmux.Session, now time.Time, quiet time.Duration) (State, ti
 		return State(s.State), s.StateAt
 	case StateLegacyWaiting:
 		return StateMaybeWaiting, s.StateAt
+	}
+	if quiet < 0 {
+		return StateRunning, time.Time{}
 	}
 	if now.Sub(s.AgentActivity) >= quiet {
 		return StateMaybeWaiting, s.AgentActivity
@@ -95,6 +102,7 @@ func writeClaudeSettings() (string, error) {
 			"PermissionRequest": hook("", StateNeedsInput),
 			"PreToolUse":        hook("AskUserQuestion|ExitPlanMode", StateNeedsInput),
 			"Notification":      hook("elicitation_dialog", StateNeedsInput),
+			"StopFailure":       hook("", StateNeedsInput),
 			"Stop":              hook("", StateDone),
 		},
 	}
@@ -147,7 +155,7 @@ func (s State) Rank() int {
 			return i
 		}
 	}
-	if s == StateWorking {
+	if s == StateWorking || s == StateRunning {
 		return len(attentionStates)
 	}
 	return len(attentionStates) + 1

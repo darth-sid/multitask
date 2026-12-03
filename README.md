@@ -29,7 +29,7 @@ and a shell window. Navigate them however you like.
 The list shows each agent's state, most urgent first: ● needs input (blocked mid-task on a
 permission prompt or question), ? asked (finished by asking you something), ✓ done (finished,
 ready for the next prompt), ◌ maybe waiting,
-◐ working, ○ exited or stopped; `*` marks uncommitted changes; the right side live-previews the agent or shell window.
+◐ working (dim ◐: running, state unknown), ○ exited or stopped; `*` marks uncommitted changes; the right side live-previews the agent or shell window.
 
 `enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
 `n` new (`branch [agent]`) · `d` remove · `q` quit
@@ -48,7 +48,7 @@ default_agent = "claude"                        # or "none"
 base_branch   = ""                              # empty = current HEAD
 setup         = ["cp $MT_REPO_ROOT/.env .env", "npm ci"]
 home_key      = "h"                             # prefix + h jumps to home; "none" to disable
-quiet_seconds = 5                               # silence before a hook-less agent is "maybe waiting"
+quiet_seconds = -1                              # silence before a hook-less agent is "maybe waiting"; -1 = never
 detect_questions = true                         # a turn ending in a question shows as "asked", not "done"
 
 [agents]
@@ -65,8 +65,10 @@ Setup commands run in the new worktree with `MT_REPO_ROOT`, `MT_WORKTREE` and `M
   (`~/.local/state/multitask/claude-settings.json`), layered on top of your own settings.
   Its hooks call `multitask notify working|needs-input|done`; with `detect_questions`, a turn
   whose final message ends in a question is recorded as `asked`.
-- **Other agents** are judged by output: quiet for `quiet_seconds` shows as *maybe waiting*,
-  since silence can't tell needs-input from done, or from a long, quiet command.
+- **Other agents** show as *running* (state unknown). Set `quiet_seconds` to judge them by
+  output instead: silent that long shows as *maybe waiting*, since silence can't tell
+  needs-input from done, or from a long, quiet command.
+- Claude API errors (`StopFailure`) show as *needs input*.
 - An agent window back at its shell prompt is shown as exited.
 - Any agent with a hook or notify mechanism can call `multitask notify <state>` itself.
 

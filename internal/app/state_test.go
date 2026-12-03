@@ -40,6 +40,24 @@ func TestResolveState(t *testing.T) {
 	}
 }
 
+func TestResolveStateWithSilenceDetectionOff(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	tests := []struct {
+		name    string
+		session tmux.Session
+		want    State
+	}{
+		{"no hooks, long silence", tmux.Session{AgentPane: "%1", AgentCommand: "aider", AgentActivity: now.Add(-time.Hour)}, StateRunning},
+		{"hooks still win", tmux.Session{AgentPane: "%1", AgentCommand: "claude", State: "done"}, StateDone},
+		{"exited still detected", tmux.Session{AgentPane: "%1", AgentCommand: "zsh", Shell: "zsh"}, StateExited},
+	}
+	for _, tt := range tests {
+		if got, _ := ResolveState(tt.session, now, -1); got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestLessOrdersByUrgencyThenLongestWaiting(t *testing.T) {
 	now := time.Now()
 	entries := []*Entry{
