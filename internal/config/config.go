@@ -1,0 +1,140 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+const RepoFileName = ".multitask.toml"
+
+type Config struct {
+	// WorktreeDir is a path template; {repo} and {branch} are substituted.
+	// Relative paths resolve against the main repository root.
+	WorktreeDir  string            `toml:"worktree_dir"`
+	DefaultAgent string            `toml:"default_agent"`
+	BaseBranch   string            `toml:"base_branch"`
+	Setup        []string          `toml:"setup"`
+	Agents       map[string]string `toml:"agents"`
+}
+
+// AgentNone creates a shell-only session.
+const AgentNone = "none"
+
+func Default() Config {
+	return Config{
+		WorktreeDir:  "../{repo}.worktrees/{branch}",
+		DefaultAgent: "claude",
+		Agents: map[string]string{
+			"claude": "claude",
+			"codex":  "codex",
+			"aider":  "aider",
+			"gemini": "gemini",
+		},
+	}
+}
+
+// GlobalPath honours XDG_CONFIG_HOME, falling back to ~/.config.
+func GlobalPath() string {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
+		return filepath.Join(dir, "multitask", "config.toml")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".config", "multitask", "config.toml")
+}
+
+// Load layers defaults, then the global config, then the repo's .multitask.toml.
+func Load(repoRoot string) (Config, error) {
+	cfg := Default()
+	for _, path := range []string{GlobalPath(), filepath.Join(repoRoot, RepoFileName)} {
+		if path == "" {
+			continue
+		}
+		if err := mergeFile(&cfg, path); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
+}
+
+func mergeFile(cfg *Config, path string) error {
+	var file Config
+	md, err := toml.DecodeFile(path, &file)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("config %s: %w", path, err)
+	}
+	if undecoded := md.Undecoded(); len(undecoded) > 0 {
+		return fmt.Errorf("config %s: unknown key %q", path, undecoded[0].String())
+	}
+
+	if md.IsDefined("worktree_dir") {
+		cfg.WorktreeDir = file.WorktreeDir
+	}
+	if md.IsDefined("default_agent") {
+		cfg.DefaultAgent = file.DefaultAgent
+	}
+	if md.IsDefined("base_branch") {
+		cfg.BaseBranch = file.BaseBranch
+	}
+	if md.IsDefined("setup") {
+		cfg.Setup = file.Setup
+	}
+	for name, cmd := range file.Agents {
+		cfg.Agents[name] = cmd
+	}
+	return nil
+}
+
+// AgentCommand resolves an agent name to a command. Names not in the agents
+// table are treated as literal commands so one-offs need no config.
+func (c Config) AgentCommand(name string) string {
+	if name == "" {
+		name = c.DefaultAgent
+	}
+	if name == AgentNone || name == "" {
+		return ""
+	}
+	if cmd, ok := c.Agents[name]; ok {
+		return cmd
+	}
+	return name
+}
+
+func (c Config) WorktreePath(repoRoot, repoName, branch string) (string, error) {
+	p := strings.NewReplacer("{repo}", repoName, "{branch}", Slug(branch)).Replace(c.WorktreeDir)
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(repoRoot, p)
+	}
+	return filepath.Clean(p), nil
+}
+
+// Slug makes a name safe for directory names and tmux session names
+// (tmux rejects '.' and ':'; '/' would nest directories).
+func Slug(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
+		}
+	}
+	return b.String()
+}

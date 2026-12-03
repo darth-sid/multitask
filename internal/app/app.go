@@ -1,0 +1,254 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+
+	"multitask/internal/config"
+	"multitask/internal/git"
+	"multitask/internal/tmux"
+)
+
+type App struct {
+	Root   string
+	Name   string
+	Config config.Config
+	Tmux   *tmux.Client
+}
+
+func Load(dir string) (*App, error) {
+	root, err := git.RepoRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	return &App{Root: root, Name: filepath.Base(root), Config: cfg, Tmux: tmux.New()}, nil
+}
+
+// Entry joins a worktree with its tmux session. Either side may be missing:
+// a worktree with no session (e.g. after a reboot) or a session whose
+// worktree was deleted out from under it.
+type Entry struct {
+	Branch      string
+	Path        string
+	Session     string
+	HasSession  bool
+	HasWorktree bool
+	Agent       string
+	State       string
+	Attached    bool
+	Dirty       bool
+}
+
+func (a *App) SessionName(branch string) string {
+	return config.Slug(a.Name) + "/" + config.Slug(branch)
+}
+
+func (a *App) List() ([]Entry, error) {
+	wts, err := git.Worktrees(a.Root)
+	if err != nil {
+		return nil, err
+	}
+	sessions, err := a.Tmux.ManagedSessions()
+	if err != nil {
+		return nil, err
+	}
+
+	byPath := map[string]*Entry{}
+	var entries []*Entry
+	for _, wt := range wts {
+		if wt.Path == a.Root {
+			continue
+		}
+		e := &Entry{Branch: wt.Branch, Path: wt.Path, HasWorktree: !wt.Prunable}
+		if wt.Detached {
+			e.Branch = "(detached)"
+		}
+		if e.HasWorktree {
+			e.Dirty, _ = git.IsDirty(wt.Path)
+		}
+		byPath[wt.Path] = e
+		entries = append(entries, e)
+	}
+
+	for _, s := range sessions {
+		if git.Canon(s.Repo) != a.Root {
+			continue
+		}
+		e, ok := byPath[git.Canon(s.Worktree)]
+		if !ok {
+			e = &Entry{Branch: s.Branch, Path: s.Worktree}
+			entries = append(entries, e)
+		}
+		e.Session = s.Name
+		e.HasSession = true
+		e.Agent = s.Agent
+		e.State = s.State
+		e.Attached = s.Attached
+	}
+
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Branch < entries[j].Branch })
+	out := make([]Entry, len(entries))
+	for i, e := range entries {
+		if e.Session == "" {
+			e.Session = a.SessionName(e.Branch)
+		}
+		out[i] = *e
+	}
+	return out, nil
+}
+
+// Find matches a branch name, session name, or worktree directory name.
+func (a *App) Find(name string) (Entry, error) {
+	entries, err := a.List()
+	if err != nil {
+		return Entry{}, err
+	}
+	for _, e := range entries {
+		if e.Branch == name || e.Session == name || filepath.Base(e.Path) == name || config.Slug(e.Branch) == name {
+			return e, nil
+		}
+	}
+	return Entry{}, fmt.Errorf("no worktree or session matching %q", name)
+}
+
+type CreateOpts struct {
+	Branch string
+	Base   string
+	Agent  string
+	Output io.Writer
+}
+
+func (a *App) Create(opts CreateOpts) (Entry, error) {
+	if opts.Branch == "" {
+		return Entry{}, errors.New("branch name required")
+	}
+	path, err := a.Config.WorktreePath(a.Root, a.Name, opts.Branch)
+	if err != nil {
+		return Entry{}, err
+	}
+	if _, err := os.Stat(path); err == nil {
+		return Entry{}, fmt.Errorf("%s already exists", path)
+	}
+	session := a.SessionName(opts.Branch)
+	if a.Tmux.HasSession(session) {
+		return Entry{}, fmt.Errorf("tmux session %q already exists", session)
+	}
+
+	base := opts.Base
+	if base == "" {
+		base = a.Config.BaseBranch
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return Entry{}, err
+	}
+	if err := git.AddWorktree(a.Root, path, opts.Branch, base); err != nil {
+		return Entry{}, err
+	}
+	path = git.Canon(path)
+
+	a.runSetup(path, opts.Branch, opts.Output)
+
+	e := Entry{Branch: opts.Branch, Path: path, Session: session, HasWorktree: true}
+	if err := a.StartSession(&e, opts.Agent); err != nil {
+		return e, err
+	}
+	return e, nil
+}
+
+// runSetup failures are reported but not fatal: the worktree exists and the
+// user can finish setup by hand in the shell pane.
+func (a *App) runSetup(dir, branch string, out io.Writer) {
+	if out == nil {
+		out = io.Discard
+	}
+	for _, line := range a.Config.Setup {
+		fmt.Fprintf(out, "setup: %s\n", line)
+		cmd := exec.Command("sh", "-c", line)
+		cmd.Dir = dir
+		cmd.Stdout = out
+		cmd.Stderr = out
+		cmd.Env = append(os.Environ(),
+			"MT_REPO_ROOT="+a.Root,
+			"MT_WORKTREE="+dir,
+			"MT_BRANCH="+branch,
+		)
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintf(out, "setup: %q failed: %v\n", line, err)
+		}
+	}
+}
+
+// StartSession creates the tmux session for an existing worktree.
+func (a *App) StartSession(e *Entry, agent string) error {
+	if !e.HasWorktree {
+		return fmt.Errorf("worktree %s is missing", e.Path)
+	}
+	if agent == "" {
+		agent = a.Config.DefaultAgent
+	}
+	agentCmd := a.Config.AgentCommand(agent)
+	if agentCmd == "" {
+		agent = ""
+	}
+	err := a.Tmux.CreateSession(tmux.CreateSpec{
+		Name:     e.Session,
+		Dir:      e.Path,
+		Repo:     a.Root,
+		Branch:   e.Branch,
+		Agent:    agent,
+		AgentCmd: agentCmd,
+	})
+	if err != nil {
+		return err
+	}
+	e.HasSession = true
+	e.Agent = agent
+	return nil
+}
+
+type RemoveOpts struct {
+	Force        bool
+	DeleteBranch bool
+}
+
+// Remove tears down the worktree before the session, because the caller is
+// often running inside the session being removed and would be killed with it.
+func (a *App) Remove(e Entry, opts RemoveOpts) error {
+	if e.HasWorktree {
+		if !opts.Force {
+			dirty, err := git.IsDirty(e.Path)
+			if err != nil {
+				return err
+			}
+			if dirty {
+				return fmt.Errorf("%s has uncommitted changes (use --force to discard)", e.Path)
+			}
+		}
+		if err := git.RemoveWorktree(a.Root, e.Path, opts.Force); err != nil {
+			return err
+		}
+	} else if err := git.Prune(a.Root); err != nil {
+		return err
+	}
+
+	var branchErr error
+	if opts.DeleteBranch && e.Branch != "" && e.Branch != "(detached)" {
+		branchErr = git.DeleteBranch(a.Root, e.Branch, opts.Force)
+	}
+
+	if e.HasSession {
+		if err := a.Tmux.KillSession(e.Session); err != nil {
+			return err
+		}
+	}
+	return branchErr
+}

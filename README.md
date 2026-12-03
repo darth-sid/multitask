@@ -1,0 +1,39 @@
+# multitask
+
+Git worktrees as tmux sessions, each with a coding agent and a shell.
+
+```sh
+go install ./cmd/multitask     # optional: alias mt=multitask
+```
+
+## Usage
+
+```sh
+multitask new feat/login            # worktree + session (agent window, shell window), then attach
+multitask new fix/bug -a codex -d   # pick an agent, stay detached
+multitask new spike --no-agent      # shell only
+multitask ls                        # worktrees and session status
+multitask attach feat/login         # attach, recreating the session if it's gone
+multitask rm feat/login -D          # remove worktree, kill session, delete branch
+multitask config                    # show effective config
+```
+
+Sessions are plain tmux sessions named `<repo>/<branch>`. Navigate them however you like.
+
+## Config
+
+Global `~/.config/multitask/config.toml`, overridden per repo by `.multitask.toml`:
+
+```toml
+worktree_dir  = "../{repo}.worktrees/{branch}"  # relative to repo root; ~ allowed
+default_agent = "claude"                        # or "none"
+base_branch   = ""                              # empty = current HEAD
+setup         = ["cp $MT_REPO_ROOT/.env .env", "npm ci"]
+
+[agents]
+claude = "claude"
+codex  = "codex"
+```
+
+`--agent` accepts a name from `[agents]` or a literal command.
+Setup commands run in the new worktree with `MT_REPO_ROOT`, `MT_WORKTREE` and `MT_BRANCH` set.

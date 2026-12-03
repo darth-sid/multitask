@@ -1,0 +1,298 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/BurntSushi/toml"
+	"github.com/spf13/cobra"
+
+	"multitask/internal/app"
+	"multitask/internal/config"
+	"multitask/internal/git"
+)
+
+func main() {
+	if err := rootCmd().Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func loadApp() (*app.App, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return app.Load(cwd)
+}
+
+func rootCmd() *cobra.Command {
+	root := &cobra.Command{
+		Use:          "multitask",
+		Short:        "Manage git worktrees as tmux sessions with coding agents",
+		SilenceUsage: true,
+		RunE:         runList,
+	}
+	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), configCmd())
+	return root
+}
+
+func newCmd() *cobra.Command {
+	var agent, base string
+	var detach, noAgent bool
+	cmd := &cobra.Command{
+		Use:   "new <branch>",
+		Short: "Create a worktree and tmux session for a branch",
+		Long: "Create a worktree for <branch> (creating the branch from --base if it doesn't exist)\n" +
+			"and a tmux session with an agent pane and a shell pane.",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeNewBranch,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := loadApp()
+			if err != nil {
+				return err
+			}
+			if noAgent {
+				agent = config.AgentNone
+			}
+			e, err := a.Create(app.CreateOpts{Branch: args[0], Base: base, Agent: agent, Output: cmd.OutOrStdout()})
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created %s at %s\n", e.Session, e.Path)
+			if detach {
+				return nil
+			}
+			return a.Tmux.Attach(e.Session)
+		},
+	}
+	cmd.Flags().StringVarP(&agent, "agent", "a", "", "agent name from config, or a literal command (default from config)")
+	cmd.Flags().StringVarP(&base, "base", "b", "", "base ref for a new branch (default: config base_branch, else HEAD)")
+	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "don't attach to the new session")
+	cmd.Flags().BoolVar(&noAgent, "no-agent", false, "create a shell-only session")
+	cmd.RegisterFlagCompletionFunc("base", completeRefs)
+	cmd.RegisterFlagCompletionFunc("agent", completeAgents)
+	return cmd
+}
+
+func listCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List worktrees and their sessions",
+		Args:    cobra.NoArgs,
+		RunE:    runList,
+	}
+}
+
+func runList(cmd *cobra.Command, _ []string) error {
+	a, err := loadApp()
+	if err != nil {
+		return err
+	}
+	entries, err := a.List()
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if len(entries) == 0 {
+		fmt.Fprintln(out, "no worktrees yet — create one with: multitask new <branch>")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "BRANCH\tSESSION\tAGENT\tCHANGES\tPATH")
+	for _, e := range entries {
+		agent := e.Agent
+		if agent == "" {
+			agent = "-"
+		}
+		changes := ""
+		if e.Dirty {
+			changes = "modified"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Branch, sessionStatus(e), agent, changes, displayPath(e))
+	}
+	return w.Flush()
+}
+
+func sessionStatus(e app.Entry) string {
+	switch {
+	case !e.HasSession:
+		return "stopped"
+	case e.Attached:
+		return "attached"
+	default:
+		return "running"
+	}
+}
+
+func displayPath(e app.Entry) string {
+	p := e.Path
+	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p, home+string(filepath.Separator)) {
+		p = "~" + p[len(home):]
+	}
+	if !e.HasWorktree {
+		p += " (missing)"
+	}
+	return p
+}
+
+func attachCmd() *cobra.Command {
+	var agent string
+	cmd := &cobra.Command{
+		Use:     "attach <name>",
+		Aliases: []string{"a"},
+		Short:   "Attach to a worktree's session, recreating it if needed",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := loadApp()
+			if err != nil {
+				return err
+			}
+			e, err := a.Find(args[0])
+			if err != nil {
+				return err
+			}
+			if !e.HasSession {
+				if err := a.StartSession(&e, agent); err != nil {
+					return err
+				}
+				fmt.Fprintf(cmd.OutOrStdout(), "started %s\n", e.Session)
+			}
+			return a.Tmux.Attach(e.Session)
+		},
+		ValidArgsFunction: completeEntries,
+	}
+	cmd.Flags().StringVarP(&agent, "agent", "a", "", "agent to start if the session must be recreated")
+	cmd.RegisterFlagCompletionFunc("agent", completeAgents)
+	return cmd
+}
+
+func removeCmd() *cobra.Command {
+	var opts app.RemoveOpts
+	cmd := &cobra.Command{
+		Use:     "rm <name>",
+		Aliases: []string{"remove"},
+		Short:   "Remove a worktree and kill its session",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := loadApp()
+			if err != nil {
+				return err
+			}
+			e, err := a.Find(args[0])
+			if err != nil {
+				return err
+			}
+			// Printed before Remove: if we're inside the target session, Remove kills us.
+			fmt.Fprintf(cmd.OutOrStdout(), "removing %s\n", e.Session)
+			return a.Remove(e, opts)
+		},
+		ValidArgsFunction: completeEntries,
+	}
+	cmd.Flags().BoolVarP(&opts.Force, "force", "f", false, "discard uncommitted changes and force-delete the branch")
+	cmd.Flags().BoolVarP(&opts.DeleteBranch, "delete-branch", "D", false, "also delete the branch")
+	return cmd
+}
+
+func configCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "config",
+		Short: "Show the effective configuration and where it was loaded from",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := loadApp()
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "# global: %s\n# repo:   %s\n\n", config.GlobalPath(), filepath.Join(a.Root, config.RepoFileName))
+			return toml.NewEncoder(out).Encode(a.Config)
+		},
+	}
+}
+
+const noFiles = cobra.ShellCompDirectiveNoFileComp
+
+// completeEntries suggests existing worktrees, described with their session
+// status so the shell's menu doubles as a mini `ls`.
+func completeEntries(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, noFiles
+	}
+	a, err := loadApp()
+	if err != nil {
+		return nil, noFiles
+	}
+	entries, err := a.List()
+	if err != nil {
+		return nil, noFiles
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		desc := sessionStatus(e)
+		if e.Agent != "" {
+			desc += ", " + e.Agent
+		}
+		if e.Dirty {
+			desc += ", modified"
+		}
+		names = append(names, e.Branch+"\t"+desc)
+	}
+	return names, noFiles
+}
+
+// completeNewBranch suggests local branches that don't have a worktree yet;
+// any other name is still accepted and creates a new branch.
+func completeNewBranch(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, noFiles
+	}
+	a, err := loadApp()
+	if err != nil {
+		return nil, noFiles
+	}
+	branches, err := git.Branches(a.Root, "refs/heads")
+	if err != nil {
+		return nil, noFiles
+	}
+	checkedOut := map[string]bool{}
+	if wts, err := git.Worktrees(a.Root); err == nil {
+		for _, wt := range wts {
+			checkedOut[wt.Branch] = true
+		}
+	}
+	var names []string
+	for _, b := range branches {
+		if !checkedOut[b] {
+			names = append(names, b)
+		}
+	}
+	return names, noFiles
+}
+
+func completeRefs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	a, err := loadApp()
+	if err != nil {
+		return nil, noFiles
+	}
+	refs, _ := git.Branches(a.Root, "refs/heads", "refs/remotes")
+	return refs, noFiles
+}
+
+func completeAgents(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	a, err := loadApp()
+	if err != nil {
+		return nil, noFiles
+	}
+	names := []string{config.AgentNone + "\tshell only"}
+	for name, cmd := range a.Config.Agents {
+		names = append(names, name+"\t"+cmd)
+	}
+	sort.Strings(names)
+	return names, noFiles
+}
