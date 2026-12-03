@@ -14,11 +14,14 @@ const RepoFileName = ".multitask.toml"
 type Config struct {
 	// WorktreeDir is a path template; {repo} and {branch} are substituted.
 	// Relative paths resolve against the main repository root.
-	WorktreeDir  string            `toml:"worktree_dir"`
-	DefaultAgent string            `toml:"default_agent"`
-	BaseBranch   string            `toml:"base_branch"`
-	Setup        []string          `toml:"setup"`
-	Agents       map[string]string `toml:"agents"`
+	WorktreeDir  string   `toml:"worktree_dir"`
+	DefaultAgent string   `toml:"default_agent"`
+	BaseBranch   string   `toml:"base_branch"`
+	Setup        []string `toml:"setup"`
+	// HomeKey is bound in tmux's prefix table to jump to the repo's home
+	// session; "none" or "" leaves tmux's bindings alone.
+	HomeKey string            `toml:"home_key"`
+	Agents  map[string]string `toml:"agents"`
 }
 
 // AgentNone creates a shell-only session.
@@ -28,6 +31,7 @@ func Default() Config {
 	return Config{
 		WorktreeDir:  "../{repo}.worktrees/{branch}",
 		DefaultAgent: "claude",
+		HomeKey:      "h",
 		Agents: map[string]string{
 			"claude": "claude",
 			"codex":  "codex",
@@ -84,6 +88,9 @@ func mergeFile(cfg *Config, path string) error {
 	}
 	if md.IsDefined("base_branch") {
 		cfg.BaseBranch = file.BaseBranch
+	}
+	if md.IsDefined("home_key") {
+		cfg.HomeKey = file.HomeKey
 	}
 	if md.IsDefined("setup") {
 		cfg.Setup = file.Setup

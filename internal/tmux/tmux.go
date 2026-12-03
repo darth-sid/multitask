@@ -185,6 +185,23 @@ func (c *Client) SwitchClient(name string) error {
 	return err
 }
 
+// SwitchNamedClient moves a specific client, for callers like key bindings
+// that run outside any pane and so have no "current" client.
+func (c *Client) SwitchNamedClient(client, name string) error {
+	_, err := c.run("switch-client", "-c", client, "-t", exact(name))
+	return err
+}
+
+// BindPrefixKey binds key in the prefix table to a shell command. With no
+// server running there is nothing to bind yet, so that is not an error.
+func (c *Client) BindPrefixKey(key, shellCmd string) error {
+	_, err := c.run("bind-key", "-T", "prefix", key, "run-shell", shellCmd)
+	if err != nil && isNoServer(err) {
+		return nil
+	}
+	return err
+}
+
 // AttachCommand is for callers that need to run attach as a child process
 // and regain the terminal afterwards (e.g. a TUI suspending itself).
 func (c *Client) AttachCommand(name string) *exec.Cmd {

@@ -31,7 +31,9 @@ changes); the right side live-previews the agent or shell window.
 `enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
 `n` new (`branch [agent]`) · `d` remove · `q` quit
 
-Inside tmux, `enter` switches client; get back to the home session with `prefix + L`.
+Inside tmux, `enter` switches client; get back with `prefix + h` (from any session of the
+repo, starting home if needed) or `prefix + L`. multitask binds `home_key` on the tmux server
+each time it runs, so no tmux.conf changes are needed.
 
 ## Config
 
@@ -42,6 +44,7 @@ worktree_dir  = "../{repo}.worktrees/{branch}"  # relative to repo root; ~ allow
 default_agent = "claude"                        # or "none"
 base_branch   = ""                              # empty = current HEAD
 setup         = ["cp $MT_REPO_ROOT/.env .env", "npm ci"]
+home_key      = "h"                             # prefix + h jumps to home; "none" to disable
 
 [agents]
 claude = "claude"
