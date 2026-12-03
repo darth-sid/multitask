@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // User options multitask stores on the sessions it manages. Keeping state in
@@ -19,6 +22,7 @@ const (
 	OptAgent     = "@mt_agent"
 	OptAgentPane = "@mt_agent_pane"
 	OptState     = "@mt_state"
+	OptStateAt   = "@mt_state_at"
 	OptRole      = "@mt_role"
 )
 
@@ -67,14 +71,24 @@ type Session struct {
 	Worktree  string
 	Agent     string
 	AgentPane string
-	State     string
 	Attached  bool
+
+	// State and StateAt are reported by agent hooks; empty when the agent has none.
+	State   string
+	StateAt time.Time
+
+	// AgentActivity is when the agent's window last produced output, and
+	// AgentCommand is the process currently in the foreground of its pane.
+	AgentActivity time.Time
+	AgentCommand  string
+	// Shell is the pane's own shell; AgentCommand equals it once the agent exits.
+	Shell string
 }
 
 var sessionFields = []string{
 	"#{session_name}", "#{" + OptManaged + "}", "#{" + OptRepo + "}", "#{" + OptBranch + "}",
 	"#{" + OptWorktree + "}", "#{" + OptAgent + "}", "#{" + OptAgentPane + "}",
-	"#{" + OptState + "}", "#{session_attached}",
+	"#{" + OptState + "}", "#{" + OptStateAt + "}", "#{session_attached}",
 }
 
 // ManagedSessions lists sessions created by multitask. No running server is not an error.
@@ -94,10 +108,71 @@ func (c *Client) ManagedSessions() ([]Session, error) {
 		}
 		sessions = append(sessions, Session{
 			Name: f[0], Repo: f[2], Branch: f[3], Worktree: f[4],
-			Agent: f[5], AgentPane: f[6], State: f[7], Attached: f[8] != "0",
+			Agent: f[5], AgentPane: f[6], State: f[7], StateAt: parseUnix(f[8]), Attached: f[9] != "0",
 		})
 	}
+	if len(sessions) == 0 {
+		return sessions, nil
+	}
+
+	panes, err := c.run("list-panes", "-a", "-F", "#{pane_id}\t#{window_activity}\t#{pane_current_command}\t#{default-shell}")
+	if err != nil {
+		return nil, err
+	}
+	type paneInfo struct {
+		activity       time.Time
+		command, shell string
+	}
+	byID := map[string]paneInfo{}
+	for _, line := range strings.Split(panes, "\n") {
+		f := strings.Split(line, "\t")
+		if len(f) == 4 {
+			byID[f[0]] = paneInfo{parseUnix(f[1]), f[2], filepath.Base(f[3])}
+		}
+	}
+	for i := range sessions {
+		if p, ok := byID[sessions[i].AgentPane]; ok {
+			sessions[i].AgentActivity = p.activity
+			sessions[i].AgentCommand = p.command
+			sessions[i].Shell = p.shell
+		}
+	}
 	return sessions, nil
+}
+
+func parseUnix(s string) time.Time {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(n, 0)
+}
+
+// SetState records an agent state on the managed session that owns pane.
+// Panes outside managed sessions are ignored, since hooks fire for every run.
+func (c *Client) SetState(pane, state string) error {
+	out, err := c.run("display-message", "-p", "-t", pane, "#{session_name}\t#{"+OptManaged+"}")
+	if err != nil {
+		return err
+	}
+	name, managed, _ := strings.Cut(out, "\t")
+	if managed != "1" {
+		return nil
+	}
+	if _, err := c.run("set-option", "-t", exactPane(name), OptState, state); err != nil {
+		return err
+	}
+	_, err = c.run("set-option", "-t", exactPane(name), OptStateAt, strconv.FormatInt(time.Now().Unix(), 10))
+	return err
+}
+
+func (c *Client) ClearState(session string) error {
+	for _, opt := range []string{OptState, OptStateAt} {
+		if _, err := c.run("set-option", "-u", "-t", exactPane(session), opt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isNoServer(err error) bool {

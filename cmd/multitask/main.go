@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/spf13/cobra"
@@ -15,6 +18,7 @@ import (
 	"multitask/internal/app"
 	"multitask/internal/config"
 	"multitask/internal/git"
+	"multitask/internal/tmux"
 	"multitask/internal/tui"
 )
 
@@ -39,7 +43,7 @@ func rootCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE:         runRoot,
 	}
-	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), homeCmd(), configCmd())
+	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), homeCmd(), notifyCmd(), statusCmd(), configCmd())
 	return root
 }
 
@@ -67,14 +71,94 @@ func bindHomeKey(a *app.App) {
 	if err != nil {
 		return
 	}
-	shellCmd := fmt.Sprintf("cd #{q:pane_current_path} && %s home --client #{q:client_name}", shellQuote(exe))
+	shellCmd := fmt.Sprintf("cd #{q:pane_current_path} && %s home --client #{q:client_name}", app.ShellQuote(exe))
 	if err := a.Tmux.BindPrefixKey(key, shellCmd); err != nil {
 		fmt.Fprintln(os.Stderr, "warning: home_key:", err)
 	}
 }
 
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+func notifyCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "notify <working|needs-input|asked|done>",
+		Short: "Report the agent's state for the current tmux session (called by agent hooks)",
+		Long: "Report the agent's state for the tmux session containing $TMUX_PANE.\n" +
+			"Extra arguments are ignored, so it can be used directly as a hook or notify command.\n\n" +
+			"For \"done\", a Claude Code Stop hook payload on stdin is read and, with detect_questions\n" +
+			"enabled, a final message ending in a question is recorded as \"asked\".",
+		Args:      cobra.MinimumNArgs(1),
+		ValidArgs: []string{string(app.StateWorking), string(app.StateNeedsInput), string(app.StateAsked), string(app.StateDone)},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			state := app.State(args[0])
+			switch state {
+			case app.StateWorking, app.StateNeedsInput, app.StateAsked, app.StateDone, app.StateLegacyWaiting:
+			default:
+				return fmt.Errorf("state must be %q, %q, %q or %q", app.StateWorking, app.StateNeedsInput, app.StateAsked, app.StateDone)
+			}
+			pane := os.Getenv("TMUX_PANE")
+			if pane == "" {
+				return nil
+			}
+			if state == app.StateDone && finalMessageAsks() {
+				state = app.StateAsked
+			}
+			// Failures are swallowed: a hook error would interrupt the agent
+			// over something that only affects multitask's display.
+			_ = tmux.New().SetState(pane, string(state))
+			return nil
+		},
+	}
+}
+
+// finalMessageAsks reads a Claude Code Stop hook payload from stdin and
+// reports whether the turn ended with a question, when detect_questions is on.
+func finalMessageAsks() bool {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return false
+	}
+	cwd, _ := os.Getwd()
+	root, _ := git.RepoRoot(cwd)
+	cfg, err := config.Load(root)
+	if err != nil || !cfg.DetectQuestions {
+		return false
+	}
+	var payload struct {
+		LastAssistantMessage string `json:"last_assistant_message"`
+	}
+	if err := json.NewDecoder(io.LimitReader(os.Stdin, 4<<20)).Decode(&payload); err != nil {
+		return false
+	}
+	return app.EndsWithQuestion(payload.LastAssistantMessage)
+}
+
+func statusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Print how many agents are waiting, across all repos (for the tmux status line)",
+		Long: "Print e.g. \"1 needs input · 2 done · 1 maybe\" when agents want attention,\n" +
+			"and nothing otherwise.\n\n" +
+			"  set -g status-right '#(multitask status) %H:%M'",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, err := config.Load("")
+			if err != nil {
+				return err
+			}
+			sessions, err := tmux.New().ManagedSessions()
+			if err != nil {
+				return err
+			}
+			now := time.Now()
+			var states []app.State
+			for _, s := range sessions {
+				state, _ := app.ResolveState(s, now, cfg.Quiet())
+				states = append(states, state)
+			}
+			if summary := app.Summary(states); summary != "" {
+				fmt.Fprintln(cmd.OutOrStdout(), summary)
+			}
+			return nil
+		},
+	}
 }
 
 func homeCmd() *cobra.Command {
@@ -180,7 +264,8 @@ func runList(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "BRANCH\tSESSION\tAGENT\tCHANGES\tPATH")
+	fmt.Fprintln(w, "BRANCH\tSESSION\tAGENT\tSTATE\tCHANGES\tPATH")
+	now := time.Now()
 	for _, e := range entries {
 		agent := e.Agent
 		if agent == "" {
@@ -190,7 +275,11 @@ func runList(cmd *cobra.Command, _ []string) error {
 		if e.Dirty {
 			changes = "modified"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", e.Branch, sessionStatus(e), agent, changes, displayPath(e))
+		state := e.StateLabel(now)
+		if state == "" {
+			state = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Branch, sessionStatus(e), agent, state, changes, displayPath(e))
 	}
 	return w.Flush()
 }

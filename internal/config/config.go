@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -20,8 +21,14 @@ type Config struct {
 	Setup        []string `toml:"setup"`
 	// HomeKey is bound in tmux's prefix table to jump to the repo's home
 	// session; "none" or "" leaves tmux's bindings alone.
-	HomeKey string            `toml:"home_key"`
-	Agents  map[string]string `toml:"agents"`
+	HomeKey string `toml:"home_key"`
+	// QuietSeconds is how long an agent without hooks must produce no output
+	// before it is considered to be waiting for input.
+	QuietSeconds int `toml:"quiet_seconds"`
+	// DetectQuestions marks a finished turn whose final message ends with a
+	// question as "asked" rather than "done".
+	DetectQuestions bool              `toml:"detect_questions"`
+	Agents          map[string]string `toml:"agents"`
 }
 
 // AgentNone creates a shell-only session.
@@ -29,9 +36,11 @@ const AgentNone = "none"
 
 func Default() Config {
 	return Config{
-		WorktreeDir:  "../{repo}.worktrees/{branch}",
-		DefaultAgent: "claude",
-		HomeKey:      "h",
+		WorktreeDir:     "../{repo}.worktrees/{branch}",
+		DefaultAgent:    "claude",
+		HomeKey:         "h",
+		QuietSeconds:    5,
+		DetectQuestions: true,
 		Agents: map[string]string{
 			"claude": "claude",
 			"codex":  "codex",
@@ -54,9 +63,14 @@ func GlobalPath() string {
 }
 
 // Load layers defaults, then the global config, then the repo's .multitask.toml.
+// An empty repoRoot loads only the global config.
 func Load(repoRoot string) (Config, error) {
 	cfg := Default()
-	for _, path := range []string{GlobalPath(), filepath.Join(repoRoot, RepoFileName)} {
+	paths := []string{GlobalPath()}
+	if repoRoot != "" {
+		paths = append(paths, filepath.Join(repoRoot, RepoFileName))
+	}
+	for _, path := range paths {
 		if path == "" {
 			continue
 		}
@@ -89,6 +103,12 @@ func mergeFile(cfg *Config, path string) error {
 	if md.IsDefined("base_branch") {
 		cfg.BaseBranch = file.BaseBranch
 	}
+	if md.IsDefined("detect_questions") {
+		cfg.DetectQuestions = file.DetectQuestions
+	}
+	if md.IsDefined("quiet_seconds") {
+		cfg.QuietSeconds = file.QuietSeconds
+	}
 	if md.IsDefined("home_key") {
 		cfg.HomeKey = file.HomeKey
 	}
@@ -99,6 +119,10 @@ func mergeFile(cfg *Config, path string) error {
 		cfg.Agents[name] = cmd
 	}
 	return nil
+}
+
+func (c Config) Quiet() time.Duration {
+	return time.Duration(c.QuietSeconds) * time.Second
 }
 
 // AgentCommand resolves an agent name to a command. Names not in the agents

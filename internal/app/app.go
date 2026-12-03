@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"multitask/internal/config"
 	"multitask/internal/git"
@@ -43,7 +44,8 @@ type Entry struct {
 	HasSession  bool
 	HasWorktree bool
 	Agent       string
-	State       string
+	State       State
+	Since       time.Time
 	Attached    bool
 	Dirty       bool
 }
@@ -62,6 +64,7 @@ func (a *App) List() ([]Entry, error) {
 		return nil, err
 	}
 
+	now := time.Now()
 	byPath := map[string]*Entry{}
 	var entries []*Entry
 	for _, wt := range wts {
@@ -91,11 +94,16 @@ func (a *App) List() ([]Entry, error) {
 		e.Session = s.Name
 		e.HasSession = true
 		e.Agent = s.Agent
-		e.State = s.State
 		e.Attached = s.Attached
+		e.State, e.Since = ResolveState(s, now, a.Config.Quiet())
+		// A state reported by hooks outlives the agent if it exits or crashes;
+		// clear it so a manually restarted agent falls back to activity.
+		if e.State == StateExited && s.State != "" {
+			_ = a.Tmux.ClearState(s.Name)
+		}
 	}
 
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Branch < entries[j].Branch })
+	sort.Slice(entries, func(i, j int) bool { return less(entries[i], entries[j]) })
 	out := make([]Entry, len(entries))
 	for i, e := range entries {
 		if e.Session == "" {
@@ -104,6 +112,17 @@ func (a *App) List() ([]Entry, error) {
 		out[i] = *e
 	}
 	return out, nil
+}
+
+// less puts sessions needing attention first, longest-waiting at the top.
+func less(a, b *Entry) bool {
+	if ra, rb := a.State.Rank(), b.State.Rank(); ra != rb {
+		return ra < rb
+	}
+	if a.State.NeedsAttention() && !a.Since.Equal(b.Since) {
+		return a.Since.Before(b.Since)
+	}
+	return a.Branch < b.Branch
 }
 
 // Find matches a branch name, session name, or worktree directory name.
@@ -198,6 +217,8 @@ func (a *App) StartSession(e *Entry, agent string) error {
 	agentCmd := a.Config.AgentCommand(agent)
 	if agentCmd == "" {
 		agent = ""
+	} else {
+		agentCmd = withHooks(agentCmd)
 	}
 	err := a.Tmux.CreateSession(tmux.CreateSpec{
 		Name:     e.Session,

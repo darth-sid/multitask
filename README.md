@@ -17,6 +17,7 @@ multitask new spike --no-agent      # shell only
 multitask ls                        # worktrees and session status
 multitask attach feat/login         # attach, recreating the session if it's gone
 multitask rm feat/login -D          # remove worktree, kill session, delete branch
+multitask status                    # "1 needs input · 2 done" across all repos, for the tmux status line
 multitask config                    # show effective config
 ```
 
@@ -25,8 +26,10 @@ and a shell window. Navigate them however you like.
 
 ## TUI
 
-The list shows each worktree's session (● running, ◉ attached, ○ stopped, `*` uncommitted
-changes); the right side live-previews the agent or shell window.
+The list shows each agent's state, most urgent first: ● needs input (blocked mid-task on a
+permission prompt or question), ? asked (finished by asking you something), ✓ done (finished,
+ready for the next prompt), ◌ maybe waiting,
+◐ working, ○ exited or stopped; `*` marks uncommitted changes; the right side live-previews the agent or shell window.
 
 `enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
 `n` new (`branch [agent]`) · `d` remove · `q` quit
@@ -45,6 +48,8 @@ default_agent = "claude"                        # or "none"
 base_branch   = ""                              # empty = current HEAD
 setup         = ["cp $MT_REPO_ROOT/.env .env", "npm ci"]
 home_key      = "h"                             # prefix + h jumps to home; "none" to disable
+quiet_seconds = 5                               # silence before a hook-less agent is "maybe waiting"
+detect_questions = true                         # a turn ending in a question shows as "asked", not "done"
 
 [agents]
 claude = "claude"
@@ -53,3 +58,16 @@ codex  = "codex"
 
 `--agent` accepts a name from `[agents]` or a literal command.
 Setup commands run in the new worktree with `MT_REPO_ROOT`, `MT_WORKTREE` and `MT_BRANCH` set.
+
+## Agent state
+
+- **Claude Code** is launched with `--settings` pointing at a generated hooks file
+  (`~/.local/state/multitask/claude-settings.json`), layered on top of your own settings.
+  Its hooks call `multitask notify working|needs-input|done`; with `detect_questions`, a turn
+  whose final message ends in a question is recorded as `asked`.
+- **Other agents** are judged by output: quiet for `quiet_seconds` shows as *maybe waiting*,
+  since silence can't tell needs-input from done, or from a long, quiet command.
+- An agent window back at its shell prompt is shown as exited.
+- Any agent with a hook or notify mechanism can call `multitask notify <state>` itself.
+
+Show the waiting count in tmux with `set -g status-right '#(multitask status) %H:%M'`.

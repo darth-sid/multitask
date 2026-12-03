@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -20,8 +22,29 @@ const (
 )
 
 func Run(a *app.App) error {
-	_, err := tea.NewProgram(newModel(a)).Run()
-	return err
+	final, err := tea.NewProgram(newModel(a)).Run()
+	if err != nil {
+		return err
+	}
+	if m, ok := final.(model); ok && m.reexec {
+		return syscall.Exec(m.exe, os.Args, os.Environ())
+	}
+	return nil
+}
+
+// binaryUpdated reports whether the executable was rebuilt or upgraded since
+// startup. A long-running TUI would otherwise keep running, and creating
+// sessions with, old code. The settle delay avoids exec'ing a half-written file.
+func (m model) binaryUpdated() bool {
+	if m.exe == "" {
+		return false
+	}
+	info, err := os.Stat(m.exe)
+	if err != nil {
+		return false
+	}
+	mod := info.ModTime()
+	return mod.After(m.exeModTime) && time.Since(mod) > time.Second
 }
 
 type mode int
@@ -50,6 +73,10 @@ type model struct {
 	isErr  bool
 
 	width, height int
+
+	exe        string
+	exeModTime time.Time
+	reexec     bool
 }
 
 type (
@@ -73,7 +100,13 @@ func newModel(a *app.App) model {
 	in := textinput.New()
 	in.Prompt = "new: "
 	in.Placeholder = "branch [agent]"
-	return model{app: a, previewRole: "agent", input: in}
+	m := model{app: a, previewRole: "agent", input: in}
+	if exe, err := os.Executable(); err == nil {
+		if info, err := os.Stat(exe); err == nil {
+			m.exe, m.exeModTime = exe, info.ModTime()
+		}
+	}
+	return m
 }
 
 func (m model) Init() tea.Cmd {
@@ -146,6 +179,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case listTickMsg:
+		if m.mode == modeNormal && m.binaryUpdated() {
+			m.reexec = true
+			return m, tea.Quit
+		}
 		return m, tea.Batch(m.loadEntries(), listTick())
 
 	case previewTickMsg:
@@ -298,23 +335,66 @@ var (
 	selectedStyle = lipgloss.NewStyle().Reverse(true)
 	errStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	dirtyStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	statusStyles  = map[string]lipgloss.Style{
-		"attached": lipgloss.NewStyle().Foreground(lipgloss.Color("4")),
-		"running":  lipgloss.NewStyle().Foreground(lipgloss.Color("2")),
-		"stopped":  dimStyle,
+	urgentStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
+	askedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("208")).Bold(true)
+	doneStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	maybeStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	indicators    = map[string]struct {
+		symbol string
+		style  lipgloss.Style
+	}{
+		"needs-input":   {"●", urgentStyle},
+		"asked":         {"?", askedStyle},
+		"done":          {"✓", doneStyle},
+		"maybe-waiting": {"◌", maybeStyle},
+		"working":       {"◐", lipgloss.NewStyle().Foreground(lipgloss.Color("4"))},
+		"exited":        {"○", dimStyle},
+		"shell":         {"·", dimStyle},
+		"stopped":       {"○", dimStyle},
 	}
-	statusSymbols = map[string]string{"attached": "◉", "running": "●", "stopped": "○"}
 )
 
-func sessionStatus(e app.Entry) string {
+// kind summarises an entry for the list: the agent's state when it has one,
+// otherwise whether the session is a plain shell or not running at all.
+func kind(e app.Entry) string {
 	switch {
 	case !e.HasSession:
 		return "stopped"
-	case e.Attached:
-		return "attached"
+	case e.State != app.StateNone:
+		return string(e.State)
 	default:
-		return "running"
+		return "shell"
 	}
+}
+
+func label(e app.Entry, now time.Time) string {
+	if l := e.StateLabel(now); l != "" {
+		return l
+	}
+	return kind(e)
+}
+
+// stateStyles colours state labels; the header takes the most urgent one present.
+var stateStyles = map[app.State]lipgloss.Style{
+	app.StateNeedsInput:   urgentStyle,
+	app.StateAsked:        askedStyle,
+	app.StateDone:         doneStyle,
+	app.StateMaybeWaiting: maybeStyle,
+}
+
+func (m model) summary() string {
+	states := make([]app.State, len(m.entries))
+	mostUrgent := app.StateNone
+	for i, e := range m.entries {
+		states[i] = e.State
+		if e.State.Rank() < mostUrgent.Rank() {
+			mostUrgent = e.State
+		}
+	}
+	if s := app.Summary(states); s != "" {
+		return "  " + stateStyles[mostUrgent].Render(s)
+	}
+	return ""
 }
 
 func (m model) View() tea.View {
@@ -331,6 +411,7 @@ func (m model) View() tea.View {
 	previewW := max(m.width-listW-4, 10)
 
 	header := titleStyle.Render("multitask") + dimStyle.Render(" · "+m.app.Name)
+	header += m.summary()
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
 		borderStyle.Render(m.renderList(listW, innerH)),
 		borderStyle.Render(m.renderPreview(previewW, innerH)),
@@ -340,9 +421,10 @@ func (m model) View() tea.View {
 }
 
 func (m model) listWidth() int {
-	w := 24
+	w := 28
+	now := time.Now()
 	for _, e := range m.entries {
-		w = max(w, len(e.Branch)+len(e.Agent)+6)
+		w = max(w, len(e.Branch)+len(label(e, now))+6)
 	}
 	return min(w, m.width*2/5)
 }
@@ -351,25 +433,29 @@ func (m model) renderList(w, h int) string {
 	if len(m.entries) == 0 {
 		return fitBlock([]string{dimStyle.Render("no worktrees"), dimStyle.Render("press n to create one")}, w, h)
 	}
+	now := time.Now()
 	start := max(0, m.cursor-h+1)
 	var lines []string
 	for i := start; i < len(m.entries) && len(lines) < h; i++ {
 		e := m.entries[i]
-		status := sessionStatus(e)
+		ind := indicators[kind(e)]
+		lbl := label(e, now)
 		dirty := " "
 		if e.Dirty {
 			dirty = "*"
 		}
-		name := ansi.Truncate(e.Branch, w-len(e.Agent)-5, "…")
-		gap := max(w-4-lipgloss.Width(name)-len(e.Agent), 1)
+		name := ansi.Truncate(e.Branch, w-len(lbl)-5, "…")
+		gap := strings.Repeat(" ", max(w-4-lipgloss.Width(name)-len(lbl), 1))
 		if i == m.cursor {
-			row := fmt.Sprintf("%s %s%s%s%s", statusSymbols[status], name, dirty, strings.Repeat(" ", gap), e.Agent)
+			row := ind.symbol + " " + name + dirty + gap + lbl
 			lines = append(lines, selectedStyle.Render(ansi.Truncate(row, w, "")))
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%s %s%s%s%s",
-			statusStyles[status].Render(statusSymbols[status]), name, dirtyStyle.Render(dirty),
-			strings.Repeat(" ", gap), dimStyle.Render(e.Agent)))
+		lblStyle, ok := stateStyles[e.State]
+		if !ok {
+			lblStyle = dimStyle
+		}
+		lines = append(lines, ind.style.Render(ind.symbol)+" "+name+dirtyStyle.Render(dirty)+gap+lblStyle.Render(lbl))
 	}
 	return fitBlock(lines, w, h)
 }
@@ -383,7 +469,11 @@ func (m model) renderPreview(w, h int) string {
 	if m.previewRole == "shell" {
 		other = "agent"
 	}
-	title := titleStyle.Render(e.Branch) + dimStyle.Render(fmt.Sprintf(" · %s  (tab: %s)", m.previewRole, other))
+	window := m.previewRole
+	if m.previewRole == "agent" && e.Agent != "" {
+		window = e.Agent
+	}
+	title := titleStyle.Render(e.Branch) + dimStyle.Render(fmt.Sprintf(" · %s  (tab: %s)", window, other))
 	lines := []string{title}
 
 	switch {
