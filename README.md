@@ -14,6 +14,7 @@ multitask home                      # keep the TUI running in its own tmux sessi
 multitask new feat/login            # worktree + session (agent window, shell window), then attach
 multitask new fix/bug -a codex -d   # pick an agent, stay detached
 multitask new spike --no-agent      # shell only
+multitask new feat/login-ui -b .    # branch off the branch you're in (e.g. from its shell window)
 multitask ls                        # worktrees and session status
 multitask ls --tree                 # nested by the branch each was cut from
 multitask attach feat/login         # attach, recreating the session if it's gone
@@ -33,7 +34,7 @@ ready for the next prompt), ◌ maybe waiting,
 ◐ working (dim ◐: running, state unknown), ○ exited or stopped; `*` marks uncommitted changes; the right side live-previews the agent or shell window.
 
 `enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
-`t` tree/list · `n` new (`branch [agent]`) · `d` remove · `q` quit
+`t` tree/list · `n` new (`branch [agent]`) · `b` new branch off the selected one · `d` remove · `q` quit
 
 `t` switches to a branch tree: each branch sits under the one it was cut from, with
 commits ahead (↑) and behind (↓) it. ↓ means the parent moved on: time to rebase.

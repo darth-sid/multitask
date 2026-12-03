@@ -69,10 +69,12 @@ type model struct {
 	preview        string
 	previewSession string
 
-	mode   mode
-	input  textinput.Model
-	status string
-	isErr  bool
+	mode mode
+	// newBase is the branch to cut from in modeNew; "" uses the configured default.
+	newBase string
+	input   textinput.Model
+	status  string
+	isErr   bool
 
 	width, height int
 
@@ -288,9 +290,14 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return attachMsg{e.Session}
 		}
 	case "n":
-		m.mode = modeNew
-		m.input.Reset()
-		return m, m.input.Focus()
+		return m, m.startNew("")
+	case "b":
+		e, ok := m.current()
+		if !ok || !e.HasWorktree || e.Branch == "(detached)" {
+			m.setStatus("select a worktree on a branch to branch off it", true)
+			return m, nil
+		}
+		return m, m.startNew(e.Branch)
 	case "d":
 		if _, ok := m.current(); ok {
 			m.mode = modeConfirmDelete
@@ -298,6 +305,16 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, nil
+}
+
+func (m *model) startNew(base string) tea.Cmd {
+	m.mode, m.newBase = modeNew, base
+	m.input.Prompt = "new: "
+	if base != "" {
+		m.input.Prompt = "new off " + base + ": "
+	}
+	m.input.Reset()
+	return m.input.Focus()
 }
 
 func (m model) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -313,7 +330,7 @@ func (m model) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if len(fields) == 0 {
 			return m, nil
 		}
-		opts := app.CreateOpts{Branch: fields[0]}
+		opts := app.CreateOpts{Branch: fields[0], Base: m.newBase}
 		if len(fields) > 1 {
 			opts.Agent = strings.Join(fields[1:], " ")
 		}
@@ -584,5 +601,5 @@ func (m model) renderFooter() string {
 		}
 		return m.status
 	}
-	return dimStyle.Render("enter attach · j/k move · tab agent/shell · t tree/list · n new · d delete · q quit")
+	return dimStyle.Render("enter attach · j/k move · tab agent/shell · t tree/list · n new · b branch off · d delete · q quit")
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -219,6 +220,11 @@ func newCmd() *cobra.Command {
 			if noAgent {
 				agent = config.AgentNone
 			}
+			if base == "." {
+				if base = git.CurrentBranch("."); base == "" {
+					return errors.New("--base .: not on a branch")
+				}
+			}
 			e, err := a.Create(app.CreateOpts{Branch: args[0], Base: base, Agent: agent, Output: cmd.OutOrStdout()})
 			if err != nil {
 				return err
@@ -232,7 +238,7 @@ func newCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&agent, "agent", "a", "", "agent name from config, or a literal command (default from config)")
-	cmd.Flags().StringVarP(&base, "base", "b", "", "base ref for a new branch (default: config base_branch, else HEAD)")
+	cmd.Flags().StringVarP(&base, "base", "b", "", "base ref for a new branch; \".\" for the current branch (default: config base_branch, else HEAD)")
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "don't attach to the new session")
 	cmd.Flags().BoolVar(&noAgent, "no-agent", false, "create a shell-only session")
 	cmd.RegisterFlagCompletionFunc("base", completeRefs)
@@ -484,6 +490,9 @@ func completeRefs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 		return nil, noFiles
 	}
 	refs, _ := git.Branches(a.Root, "refs/heads", "refs/remotes")
+	if cur := git.CurrentBranch("."); cur != "" {
+		refs = append([]string{".\tcurrent branch (" + cur + ")"}, refs...)
+	}
 	return refs, noFiles
 }
 
