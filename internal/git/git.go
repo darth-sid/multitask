@@ -137,3 +137,70 @@ func Branches(repo string, prefixes ...string) ([]string, error) {
 	}
 	return strings.Split(out, "\n"), nil
 }
+
+const baseKey = "multitask-base"
+
+// SetBranchBase records the ref a branch was created from, in the repo's git
+// config next to the branch's other settings.
+func SetBranchBase(repo, branch, base string) error {
+	_, err := run(repo, "config", "branch."+branch+"."+baseKey, base)
+	return err
+}
+
+// BranchBases returns every recorded branch base, keyed by branch.
+func BranchBases(repo string) map[string]string {
+	out, err := run(repo, "config", "--get-regexp", `^branch\..*\.`+baseKey+`$`)
+	bases := map[string]string{}
+	if err != nil {
+		return bases
+	}
+	for _, line := range strings.Split(out, "\n") {
+		key, val, _ := strings.Cut(line, " ")
+		branch := strings.TrimSuffix(strings.TrimPrefix(key, "branch."), "."+baseKey)
+		bases[branch] = val
+	}
+	return bases
+}
+
+// CurrentBranch is the branch checked out in dir, or "" when detached.
+func CurrentBranch(dir string) string {
+	out, err := run(dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// Tips maps each local branch to its commit.
+func Tips(repo string) map[string]string {
+	out, err := run(repo, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
+	tips := map[string]string{}
+	if err != nil {
+		return tips
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if name, sha, ok := strings.Cut(line, " "); ok {
+			tips[name] = sha
+		}
+	}
+	return tips
+}
+
+// MergedInto lists local branches whose tips are ancestors of ref.
+func MergedInto(repo, ref string) []string {
+	out, err := run(repo, "branch", "--format=%(refname:short)", "--merged", ref)
+	if err != nil || out == "" {
+		return nil
+	}
+	return strings.Split(out, "\n")
+}
+
+// AheadBehind counts commits on branch but not base, and on base but not branch.
+func AheadBehind(repo, branch, base string) (ahead, behind int, err error) {
+	out, err := run(repo, "rev-list", "--left-right", "--count", branch+"..."+base)
+	if err != nil {
+		return 0, 0, err
+	}
+	_, err = fmt.Sscanf(out, "%d %d", &ahead, &behind)
+	return ahead, behind, err
+}

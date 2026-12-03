@@ -15,6 +15,7 @@ multitask new feat/login            # worktree + session (agent window, shell wi
 multitask new fix/bug -a codex -d   # pick an agent, stay detached
 multitask new spike --no-agent      # shell only
 multitask ls                        # worktrees and session status
+multitask ls --tree                 # nested by the branch each was cut from
 multitask attach feat/login         # attach, recreating the session if it's gone
 multitask rm feat/login -D          # remove worktree, kill session, delete branch
 multitask status                    # "1 needs input · 2 done" across all repos, for the tmux status line
@@ -32,7 +33,13 @@ ready for the next prompt), ◌ maybe waiting,
 ◐ working (dim ◐: running, state unknown), ○ exited or stopped; `*` marks uncommitted changes; the right side live-previews the agent or shell window.
 
 `enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
-`n` new (`branch [agent]`) · `d` remove · `q` quit
+`t` tree/list · `n` new (`branch [agent]`) · `d` remove · `q` quit
+
+`t` switches to a branch tree: each branch sits under the one it was cut from, with
+commits ahead (↑) and behind (↓) it. ↓ means the parent moved on: time to rebase.
+Siblings stay sorted by urgency. `multitask new` records the base in git config
+(`branch.<name>.multitask-base`); for other branches the parent is the nearest open
+branch in its history, else `base_branch`.
 
 Inside tmux, `enter` switches client; get back with `prefix + h` (from any session of the
 repo, starting home if needed) or `prefix + L`. multitask binds `home_key` on the tmux server

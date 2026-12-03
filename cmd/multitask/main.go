@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -240,13 +241,15 @@ func newCmd() *cobra.Command {
 }
 
 func listCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:     "ls",
 		Aliases: []string{"list"},
 		Short:   "List worktrees and their sessions",
 		Args:    cobra.NoArgs,
 		RunE:    runList,
 	}
+	cmd.Flags().Bool("tree", false, "nest branches under the branch they were cut from, with commits ahead/behind it")
+	return cmd
 }
 
 func runList(cmd *cobra.Command, _ []string) error {
@@ -263,10 +266,27 @@ func runList(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(out, "no worktrees yet — create one with: multitask new <branch>")
 		return nil
 	}
-	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "BRANCH\tSESSION\tAGENT\tSTATE\tCHANGES\tPATH")
+	tree, _ := cmd.Flags().GetBool("tree")
+	rows := make([]app.TreeRow, len(entries))
+	for i, e := range entries {
+		rows[i].Entry = e
+	}
+	header := "BRANCH\tSESSION\tAGENT\tSTATE\tCHANGES\tPATH"
+	if tree {
+		rows = a.Tree(entries)
+		header = "BRANCH\tSESSION\tAGENT\tSTATE\tCHANGES\tCOMMITS\tPATH"
+	}
+
+	// Group rows have empty cells, so trailing padding is trimmed after aligning.
+	var buf bytes.Buffer
+	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, header)
 	now := time.Now()
-	for _, e := range entries {
+	for _, r := range rows {
+		e := r.Entry
+		if r.Group != "" {
+			fmt.Fprintln(w, r.Group+strings.Repeat("\t", strings.Count(header, "\t")))
+		}
 		agent := e.Agent
 		if agent == "" {
 			agent = "-"
@@ -279,9 +299,26 @@ func runList(cmd *cobra.Command, _ []string) error {
 		if state == "" {
 			state = "-"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Branch, sessionStatus(e), agent, state, changes, displayPath(e))
+		cells := []string{r.Prefix + e.Branch, sessionStatus(e), agent, state, changes}
+		if tree {
+			cells = append(cells, commitCounts(r))
+		}
+		fmt.Fprintln(w, strings.Join(append(cells, displayPath(e)), "\t"))
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		fmt.Fprintln(out, strings.TrimRight(line, " "))
+	}
+	return nil
+}
+
+func commitCounts(r app.TreeRow) string {
+	if !r.HasCounts {
+		return "-"
+	}
+	return fmt.Sprintf("↑%d ↓%d", r.Ahead, r.Behind)
 }
 
 func sessionStatus(e app.Entry) string {

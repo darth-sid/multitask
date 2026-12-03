@@ -169,8 +169,17 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return Entry{}, err
 	}
+	isNew := !git.BranchExists(a.Root, opts.Branch)
 	if err := git.AddWorktree(a.Root, path, opts.Branch, base); err != nil {
 		return Entry{}, err
+	}
+	if isNew {
+		if base == "" {
+			base = git.CurrentBranch(a.Root)
+		}
+		if base != "" {
+			_ = git.SetBranchBase(a.Root, opts.Branch, base)
+		}
 	}
 	path = git.Canon(path)
 

@@ -56,9 +56,11 @@ const (
 )
 
 type model struct {
-	app     *app.App
-	entries []app.Entry
-	cursor  int
+	app *app.App
+	// rows are the entries in display order; in list view they carry no tree data.
+	rows   []app.TreeRow
+	tree   bool
+	cursor int
 	// selected tracks the highlighted worktree by path so the cursor survives
 	// list refreshes that add, remove or reorder entries.
 	selected string
@@ -81,8 +83,8 @@ type model struct {
 
 type (
 	entriesMsg struct {
-		entries []app.Entry
-		err     error
+		rows []app.TreeRow
+		err  error
 	}
 	previewMsg struct {
 		session, role, content string
@@ -122,17 +124,28 @@ func previewTick() tea.Cmd {
 }
 
 func (m model) loadEntries() tea.Cmd {
+	tree := m.tree
 	return func() tea.Msg {
 		entries, err := m.app.List()
-		return entriesMsg{entries, err}
+		if err != nil {
+			return entriesMsg{err: err}
+		}
+		if tree {
+			return entriesMsg{rows: m.app.Tree(entries)}
+		}
+		rows := make([]app.TreeRow, len(entries))
+		for i, e := range entries {
+			rows[i].Entry = e
+		}
+		return entriesMsg{rows: rows}
 	}
 }
 
 func (m model) current() (app.Entry, bool) {
-	if m.cursor < 0 || m.cursor >= len(m.entries) {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
 		return app.Entry{}, false
 	}
-	return m.entries[m.cursor], true
+	return m.rows[m.cursor].Entry, true
 }
 
 func (m model) capturePreview() tea.Cmd {
@@ -162,10 +175,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.setStatus(msg.err.Error(), true)
 			return m, nil
 		}
-		m.entries = msg.entries
+		m.rows = msg.rows
 		m.cursor = 0
-		for i, e := range m.entries {
-			if e.Path == m.selected {
+		for i, r := range m.rows {
+			if r.Path == m.selected {
 				m.cursor = i
 			}
 		}
@@ -232,7 +245,7 @@ func (m *model) syncSelection() {
 
 func (m *model) moveCursor(delta int) tea.Cmd {
 	next := m.cursor + delta
-	if next < 0 || next >= len(m.entries) {
+	if next < 0 || next >= len(m.rows) {
 		return nil
 	}
 	m.cursor = next
@@ -258,6 +271,9 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.preview = ""
 		return m, m.capturePreview()
+	case "t":
+		m.tree = !m.tree
+		return m, m.loadEntries()
 	case "enter":
 		e, ok := m.current()
 		if !ok {
@@ -384,9 +400,9 @@ var stateStyles = map[app.State]lipgloss.Style{
 }
 
 func (m model) summary() string {
-	states := make([]app.State, len(m.entries))
+	states := make([]app.State, len(m.rows))
 	mostUrgent := app.StateNone
-	for i, e := range m.entries {
+	for i, e := range m.rows {
 		states[i] = e.State
 		if e.State.Rank() < mostUrgent.Rank() {
 			mostUrgent = e.State
@@ -424,41 +440,88 @@ func (m model) View() tea.View {
 func (m model) listWidth() int {
 	w := 28
 	now := time.Now()
-	for _, e := range m.entries {
-		w = max(w, len(e.Branch)+len(label(e, now))+6)
+	for _, r := range m.rows {
+		w = max(w, ansi.StringWidth(r.Prefix)+len(r.Branch)+len(label(r.Entry, now))+len(counts(r))+7)
+		if r.Group != "" {
+			w = max(w, len(r.Group)+2)
+		}
 	}
 	return min(w, m.width*2/5)
 }
 
 func (m model) renderList(w, h int) string {
-	if len(m.entries) == 0 {
+	if len(m.rows) == 0 {
 		return fitBlock([]string{dimStyle.Render("no worktrees"), dimStyle.Render("press n to create one")}, w, h)
 	}
 	now := time.Now()
-	start := max(0, m.cursor-h+1)
 	var lines []string
-	for i := start; i < len(m.entries) && len(lines) < h; i++ {
-		e := m.entries[i]
-		ind := indicators[kind(e)]
-		lbl := label(e, now)
-		dirty := " "
-		if e.Dirty {
-			dirty = "*"
+	cursorLine := 0
+	for i, r := range m.rows {
+		if r.Group != "" {
+			lines = append(lines, dimStyle.Render(ansi.Truncate(r.Group, w, "…")))
 		}
-		name := ansi.Truncate(e.Branch, w-len(lbl)-5, "…")
-		gap := strings.Repeat(" ", max(w-4-lipgloss.Width(name)-len(lbl), 1))
 		if i == m.cursor {
-			row := ind.symbol + " " + name + dirty + gap + lbl
-			lines = append(lines, selectedStyle.Render(ansi.Truncate(row, w, "")))
-			continue
+			cursorLine = len(lines)
 		}
-		lblStyle, ok := stateStyles[e.State]
-		if !ok {
-			lblStyle = dimStyle
-		}
-		lines = append(lines, ind.style.Render(ind.symbol)+" "+name+dirtyStyle.Render(dirty)+gap+lblStyle.Render(lbl))
+		lines = append(lines, m.renderRow(r, i == m.cursor, w, now))
 	}
-	return fitBlock(lines, w, h)
+	start := max(0, cursorLine-h+1)
+	return fitBlock(lines[start:], w, h)
+}
+
+func (m model) renderRow(r app.TreeRow, selected bool, w int, now time.Time) string {
+	ind := indicators[kind(r.Entry)]
+	lbl := label(r.Entry, now)
+	dirty := " "
+	if r.Dirty {
+		dirty = "*"
+	}
+	cnt := counts(r)
+	right := lbl
+	if cnt != "" {
+		right = cnt + "  " + lbl
+	}
+	prefixW := ansi.StringWidth(r.Prefix)
+	name := ansi.Truncate(r.Branch, w-prefixW-len(right)-5, "…")
+	gap := strings.Repeat(" ", max(w-prefixW-4-lipgloss.Width(name)-ansi.StringWidth(right), 1))
+	prefix := dimStyle.Render(r.Prefix)
+	if selected {
+		row := ind.symbol + " " + name + dirty + gap + right
+		return prefix + selectedStyle.Render(ansi.Truncate(row, w-prefixW, ""))
+	}
+	lblStyle, ok := stateStyles[r.State]
+	if !ok {
+		lblStyle = dimStyle
+	}
+	styledCnt := ""
+	if cnt != "" {
+		styledCnt = countsStyled(r) + "  "
+	}
+	return prefix + ind.style.Render(ind.symbol) + " " + name + dirtyStyle.Render(dirty) + gap + styledCnt + lblStyle.Render(lbl)
+}
+
+// counts shows commits ahead of and behind the parent branch, e.g. "↑3 ↓1",
+// leaving out zeros. Being behind means the parent moved on: time to rebase.
+func counts(r app.TreeRow) string {
+	var parts []string
+	if r.HasCounts && r.Ahead > 0 {
+		parts = append(parts, fmt.Sprintf("↑%d", r.Ahead))
+	}
+	if r.HasCounts && r.Behind > 0 {
+		parts = append(parts, fmt.Sprintf("↓%d", r.Behind))
+	}
+	return strings.Join(parts, " ")
+}
+
+func countsStyled(r app.TreeRow) string {
+	var parts []string
+	if r.Ahead > 0 {
+		parts = append(parts, dimStyle.Render(fmt.Sprintf("↑%d", r.Ahead)))
+	}
+	if r.Behind > 0 {
+		parts = append(parts, dirtyStyle.Render(fmt.Sprintf("↓%d", r.Behind)))
+	}
+	return strings.Join(parts, " ")
 }
 
 func (m model) renderPreview(w, h int) string {
@@ -521,5 +584,5 @@ func (m model) renderFooter() string {
 		}
 		return m.status
 	}
-	return dimStyle.Render("enter attach · j/k move · tab agent/shell · n new · d delete · q quit")
+	return dimStyle.Render("enter attach · j/k move · tab agent/shell · t tree/list · n new · d delete · q quit")
 }
