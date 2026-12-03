@@ -9,6 +9,8 @@ go install ./cmd/multitask     # optional: alias mt=multitask
 ## Usage
 
 ```sh
+multitask                           # TUI (prints `ls` when piped)
+multitask home                      # keep the TUI running in its own tmux session
 multitask new feat/login            # worktree + session (agent window, shell window), then attach
 multitask new fix/bug -a codex -d   # pick an agent, stay detached
 multitask new spike --no-agent      # shell only
@@ -18,7 +20,18 @@ multitask rm feat/login -D          # remove worktree, kill session, delete bran
 multitask config                    # show effective config
 ```
 
-Sessions are plain tmux sessions named `<repo>/<branch>`. Navigate them however you like.
+Sessions are plain tmux sessions named `<repo>/<branch>`, each with an agent window
+and a shell window. Navigate them however you like.
+
+## TUI
+
+The list shows each worktree's session (● running, ◉ attached, ○ stopped, `*` uncommitted
+changes); the right side live-previews the agent or shell window.
+
+`enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
+`n` new (`branch [agent]`) · `d` remove · `q` quit
+
+Inside tmux, `enter` switches client; get back to the home session with `prefix + L`.
 
 ## Config
 

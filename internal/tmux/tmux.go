@@ -178,23 +178,26 @@ func (c *Client) KillSession(name string) error {
 	return err
 }
 
-func (c *Client) CurrentSession() string {
-	if os.Getenv("TMUX") == "" {
-		return ""
-	}
-	name, err := c.run("display-message", "-p", "#{session_name}")
-	if err != nil {
-		return ""
-	}
-	return name
+func InsideTmux() bool { return os.Getenv("TMUX") != "" }
+
+func (c *Client) SwitchClient(name string) error {
+	_, err := c.run("switch-client", "-t", exact(name))
+	return err
+}
+
+// AttachCommand is for callers that need to run attach as a child process
+// and regain the terminal afterwards (e.g. a TUI suspending itself).
+func (c *Client) AttachCommand(name string) *exec.Cmd {
+	cmd := exec.Command("tmux", c.argv("attach-session", "-t", exact(name))...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd
 }
 
 // Attach switches the current client when already inside tmux; otherwise it
 // replaces this process with `tmux attach` so the terminal is handed over cleanly.
 func (c *Client) Attach(name string) error {
-	if os.Getenv("TMUX") != "" {
-		_, err := c.run("switch-client", "-t", exact(name))
-		return err
+	if InsideTmux() {
+		return c.SwitchClient(name)
 	}
 	bin, err := exec.LookPath("tmux")
 	if err != nil {
@@ -202,4 +205,35 @@ func (c *Client) Attach(name string) error {
 	}
 	argv := append([]string{"tmux"}, c.argv("attach-session", "-t", exact(name))...)
 	return syscall.Exec(bin, argv, os.Environ())
+}
+
+// CaptureWindow returns the visible contents (with colours) of the active pane
+// in the session's window tagged with role.
+func (c *Client) CaptureWindow(session, role string) (string, error) {
+	out, err := c.run("list-windows", "-t", exactPane(session), "-F", "#{window_id}\t#{"+OptRole+"}")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		id, r, _ := strings.Cut(line, "\t")
+		if r == role {
+			return c.run("capture-pane", "-p", "-e", "-t", id)
+		}
+	}
+	return "", fmt.Errorf("no %s window", role)
+}
+
+// NewCommandSession starts a detached session whose only window runs command.
+func (c *Client) NewCommandSession(name, dir string, command ...string) error {
+	args := []string{"new-session", "-d", "-s", name, "-c", dir}
+	if c.socket != "" {
+		args = append(args, "-e", "MULTITASK_TMUX_SOCKET="+c.socket)
+	}
+	_, err := c.run(append(args, command...)...)
+	return err
+}
+
+func (c *Client) SetSessionOption(name, key, value string) error {
+	_, err := c.run("set-option", "-t", exactPane(name), key, value)
+	return err
 }

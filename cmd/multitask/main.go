@@ -10,10 +10,12 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"multitask/internal/app"
 	"multitask/internal/config"
 	"multitask/internal/git"
+	"multitask/internal/tui"
 )
 
 func main() {
@@ -35,10 +37,52 @@ func rootCmd() *cobra.Command {
 		Use:          "multitask",
 		Short:        "Manage git worktrees as tmux sessions with coding agents",
 		SilenceUsage: true,
-		RunE:         runList,
+		RunE:         runRoot,
 	}
-	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), configCmd())
+	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), homeCmd(), configCmd())
 	return root
+}
+
+// runRoot opens the TUI when interactive and falls back to `ls` when piped.
+func runRoot(cmd *cobra.Command, args []string) error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return runList(cmd, args)
+	}
+	a, err := loadApp()
+	if err != nil {
+		return err
+	}
+	return tui.Run(a)
+}
+
+func homeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "home",
+		Short: "Attach to a tmux session that keeps the TUI running for this repo",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			a, err := loadApp()
+			if err != nil {
+				return err
+			}
+			name := config.Slug(a.Name)
+			if !a.Tmux.HasSession(name) {
+				exe, err := os.Executable()
+				if err != nil {
+					return err
+				}
+				if err := a.Tmux.NewCommandSession(name, a.Root, exe); err != nil {
+					return err
+				}
+			}
+			// Quitting the TUI ends this session; move the client to the most
+			// recent remaining session instead of detaching it from tmux.
+			if err := a.Tmux.SetSessionOption(name, "detach-on-destroy", "off"); err != nil {
+				return err
+			}
+			return a.Tmux.Attach(name)
+		},
+	}
 }
 
 func newCmd() *cobra.Command {
