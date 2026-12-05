@@ -61,8 +61,8 @@ multitask status                    # "1 needs input · 2 done" across all repos
 multitask config                    # show effective config
 ```
 
-Sessions are named `<repo>/<branch>`. Worktrees go in `../<repo>.worktrees/<branch>` by
-default (see `worktree_dir`).
+Sessions are named `<repo>/<branch>`. Worktrees go in
+`~/.local/share/multitask/worktrees/<repo>.<branch>` by default (see `worktree_dir`).
 
 ## TUI
 
@@ -97,7 +97,7 @@ each time it runs, so no tmux.conf changes are needed.
 Global `~/.config/multitask/config.toml`, overridden per repo by `.multitask.toml`:
 
 ```toml
-worktree_dir  = "../{repo}.worktrees/{branch}"  # relative to repo root; ~ allowed
+worktree_dir  = "{data}/worktrees/{repo}.{branch}"  # {data} = ~/.local/share/multitask; relative paths are from the repo root; ~ allowed
 default_agent = "claude"                        # or "none"
 base_branch   = ""                              # empty = current HEAD
 setup         = ["cp $MT_REPO_ROOT/.env .env", "npm ci"]
@@ -136,6 +136,7 @@ There's no database; state lives where it belongs:
 
 - **tmux user options** (`@mt_*`) on the sessions it creates. Gone when the sessions are.
 - **git config** `branch.<name>.multitask-base`, removed by git when the branch is deleted.
+- **`~/.local/share/multitask/worktrees/`**, the worktrees (removed by `multitask rm`).
 - **`~/.local/state/multitask/claude-settings.json`**, the generated hooks file.
 - **A tmux key binding** for `home_key`, until the tmux server restarts
   (or `tmux unbind-key h`).

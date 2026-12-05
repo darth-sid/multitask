@@ -13,8 +13,8 @@ import (
 const RepoFileName = ".multitask.toml"
 
 type Config struct {
-	// WorktreeDir is a path template; {repo} and {branch} are substituted.
-	// Relative paths resolve against the main repository root.
+	// WorktreeDir is a path template; {data}, {repo} and {branch} are
+	// substituted. Relative paths resolve against the main repository root.
 	WorktreeDir  string   `toml:"worktree_dir"`
 	DefaultAgent string   `toml:"default_agent"`
 	BaseBranch   string   `toml:"base_branch"`
@@ -36,7 +36,7 @@ const AgentNone = "none"
 
 func Default() Config {
 	return Config{
-		WorktreeDir:     "../{repo}.worktrees/{branch}",
+		WorktreeDir:     "{data}/worktrees/{repo}.{branch}",
 		DefaultAgent:    "claude",
 		HomeKey:         "h",
 		QuietSeconds:    -1,
@@ -48,6 +48,19 @@ func Default() Config {
 			"gemini": "gemini",
 		},
 	}
+}
+
+// DataDir holds data worth keeping, such as worktrees. It honours
+// XDG_DATA_HOME, falling back to ~/.local/share.
+func DataDir() string {
+	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
+		return filepath.Join(dir, "multitask")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "multitask")
 }
 
 // GlobalPath honours XDG_CONFIG_HOME, falling back to ~/.config.
@@ -145,7 +158,7 @@ func (c Config) AgentCommand(name string) string {
 }
 
 func (c Config) WorktreePath(repoRoot, repoName, branch string) (string, error) {
-	p := strings.NewReplacer("{repo}", repoName, "{branch}", Slug(branch)).Replace(c.WorktreeDir)
+	p := strings.NewReplacer("{data}", DataDir(), "{repo}", repoName, "{branch}", Slug(branch)).Replace(c.WorktreeDir)
 	if p == "~" || strings.HasPrefix(p, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {

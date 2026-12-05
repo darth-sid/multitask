@@ -8,9 +8,11 @@ import (
 
 func TestWorktreePath(t *testing.T) {
 	home, _ := os.UserHomeDir()
+	t.Setenv("XDG_DATA_HOME", "/xdg")
 	tests := []struct {
 		tmpl, want string
 	}{
+		{Default().WorktreeDir, "/xdg/multitask/worktrees/app.feat-login"},
 		{"../{repo}.worktrees/{branch}", "/src/app.worktrees/feat-login"},
 		{"~/.multitask/{repo}/{branch}", filepath.Join(home, ".multitask/app/feat-login")},
 		{"/abs/{branch}", "/abs/feat-login"},

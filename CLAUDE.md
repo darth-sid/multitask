@@ -24,6 +24,7 @@ User-facing behaviour is documented in README.md; keep it in sync with changes.
 - `internal/tmux`: the only place that shells out to tmux.
 - `internal/git`: the only place that shells out to git.
 - `internal/config`: TOML config, layered defaults → global → repo `.multitask.toml`.
+  Worktrees default to `{data}/worktrees/{repo}.{branch}` (XDG data dir).
   Unknown keys are errors. Negative `quiet_seconds` disables silence detection.
 - `internal/tui`: Bubble Tea v2 (`charm.land/*` import paths, `tea.View` return type).
 
