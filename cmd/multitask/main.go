@@ -17,12 +17,15 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"multitask/internal/app"
-	"multitask/internal/config"
-	"multitask/internal/git"
-	"multitask/internal/tmux"
-	"multitask/internal/tui"
+	"github.com/darth-sid/multitask/internal/app"
+	"github.com/darth-sid/multitask/internal/config"
+	"github.com/darth-sid/multitask/internal/git"
+	"github.com/darth-sid/multitask/internal/tmux"
+	"github.com/darth-sid/multitask/internal/tui"
 )
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
 	if err := rootCmd().Execute(); err != nil {
@@ -42,6 +45,7 @@ func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "multitask",
 		Short:        "Manage git worktrees as tmux sessions with coding agents",
+		Version:      version,
 		SilenceUsage: true,
 		RunE:         runRoot,
 	}

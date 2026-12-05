@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"multitask/internal/config"
-	"multitask/internal/git"
+	"github.com/darth-sid/multitask/internal/config"
+	"github.com/darth-sid/multitask/internal/git"
 )
 
 func gitT(t *testing.T, dir string, args ...string) {

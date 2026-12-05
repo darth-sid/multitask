@@ -3,7 +3,7 @@ package app
 import (
 	"sort"
 
-	"multitask/internal/git"
+	"github.com/darth-sid/multitask/internal/git"
 )
 
 // TreeRow is an entry placed in the branch tree.

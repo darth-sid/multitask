@@ -12,8 +12,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"multitask/internal/app"
-	"multitask/internal/tmux"
+	"github.com/darth-sid/multitask/internal/app"
+	"github.com/darth-sid/multitask/internal/tmux"
 )
 
 const (

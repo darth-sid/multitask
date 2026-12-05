@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"multitask/internal/tmux"
+	"github.com/darth-sid/multitask/internal/tmux"
 )
 
 type State string

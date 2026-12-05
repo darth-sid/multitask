@@ -1,4 +1,4 @@
-module multitask
+module github.com/darth-sid/multitask
 
 go 1.26.0
 

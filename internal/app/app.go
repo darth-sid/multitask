@@ -10,9 +10,9 @@ import (
 	"sort"
 	"time"
 
-	"multitask/internal/config"
-	"multitask/internal/git"
-	"multitask/internal/tmux"
+	"github.com/darth-sid/multitask/internal/config"
+	"github.com/darth-sid/multitask/internal/git"
+	"github.com/darth-sid/multitask/internal/tmux"
 )
 
 type App struct {

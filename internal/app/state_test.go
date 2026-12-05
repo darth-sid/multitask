@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"multitask/internal/tmux"
+	"github.com/darth-sid/multitask/internal/tmux"
 )
 
 func TestResolveState(t *testing.T) {
