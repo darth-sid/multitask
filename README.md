@@ -1,10 +1,48 @@
 # multitask
 
-Git worktrees as tmux sessions, each with a coding agent and a shell.
+Run several coding agents in parallel, each in its own git worktree and tmux session, and
+let a small TUI tell you which one needs you.
+
+Every branch gets a worktree and a plain tmux session with two windows: the agent and a
+shell. Nothing is hidden behind the TUI: sessions are ordinary tmux sessions you can switch
+to, split and script as usual. The TUI is a layer for when you'd rather sit back and let the
+agents come to you than cycle through sessions checking on them.
+
+**Agent support.** [Claude Code](https://claude.com/claude-code) is the supported agent:
+multitask installs hooks into it to know when it is working, blocked on you, or done. Other
+agents (Codex, Aider, Gemini CLI, or any command) can be launched in sessions too, but are
+untested and only show as *running*, with no state tracking unless you wire it up (see
+[Agent state](#agent-state)).
+
+## Install
 
 ```sh
-go install ./cmd/multitask     # optional: alias mt=multitask
+brew install darth-sid/tap/multitask
+# or
+go install github.com/darth-sid/multitask/cmd/multitask@latest
 ```
+
+Requires tmux and git 2.31 or newer. Developed and tested on macOS (tmux 3.7, git 2.55);
+Linux should work but is untested.
+
+Homebrew installs zsh, bash and fish completions. With `go install`, load them yourself,
+e.g. in `~/.zshrc`:
+
+```sh
+source <(multitask completion zsh)
+```
+
+## Quickstart
+
+```sh
+cd ~/code/myrepo
+multitask home        # opens the TUI in its own tmux session
+```
+
+In the TUI, press `n`, type a branch name and press `enter`: multitask creates the worktree
+and a session with Claude Code running in it. Give the agent a task with `enter` (attach),
+then come back with `prefix + h`. When an agent finishes or needs input, it moves to the
+top of the list with ✓ or ●.
 
 ## Usage
 
@@ -23,15 +61,23 @@ multitask status                    # "1 needs input · 2 done" across all repos
 multitask config                    # show effective config
 ```
 
-Sessions are plain tmux sessions named `<repo>/<branch>`, each with an agent window
-and a shell window. Navigate them however you like.
+Sessions are named `<repo>/<branch>`. Worktrees go in `../<repo>.worktrees/<branch>` by
+default (see `worktree_dir`).
 
 ## TUI
 
-The list shows each agent's state, most urgent first: ● needs input (blocked mid-task on a
-permission prompt or question), ? asked (finished by asking you something), ✓ done (finished,
-ready for the next prompt), ◌ maybe waiting,
-◐ working (dim ◐: running, state unknown), ○ exited or stopped; `*` marks uncommitted changes; the right side live-previews the agent or shell window.
+The list shows each agent's state, most urgent first:
+
+| | State | Meaning |
+|---|---|---|
+| ● | needs input | blocked mid-task on a permission prompt or question, or an API error |
+| ? | asked | finished its turn by asking you something |
+| ✓ | done | finished, ready for the next prompt |
+| ◌ | maybe waiting | silent for a while (only with `quiet_seconds`, see below) |
+| ◐ | working | busy; dim ◐ is *running*, state unknown |
+| ○ | exited / stopped | agent quit back to its shell, or the session isn't running |
+
+`*` marks uncommitted changes. The right side live-previews the agent or shell window.
 
 `enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
 `t` tree/list · `n` new (`branch [agent]`) · `b` new branch off the selected one · `d` remove · `q` quit
@@ -60,24 +106,39 @@ quiet_seconds = -1                              # silence before a hook-less age
 detect_questions = true                         # a turn ending in a question shows as "asked", not "done"
 
 [agents]
-claude = "claude"
-codex  = "codex"
+claude = "claude --model opus"                  # add flags, or define your own names
 ```
 
-`--agent` accepts a name from `[agents]` or a literal command.
+`--agent` accepts a name from `[agents]` or a literal command. `claude`, `codex`, `aider`
+and `gemini` are predefined as their plain commands.
 Setup commands run in the new worktree with `MT_REPO_ROOT`, `MT_WORKTREE` and `MT_BRANCH` set.
 
 ## Agent state
 
 - **Claude Code** is launched with `--settings` pointing at a generated hooks file
-  (`~/.local/state/multitask/claude-settings.json`), layered on top of your own settings.
-  Its hooks call `multitask notify working|needs-input|done`; with `detect_questions`, a turn
-  whose final message ends in a question is recorded as `asked`.
-- **Other agents** show as *running* (state unknown). Set `quiet_seconds` to judge them by
-  output instead: silent that long shows as *maybe waiting*, since silence can't tell
-  needs-input from done, or from a long, quiet command.
-- Claude API errors (`StopFailure`) show as *needs input*.
-- An agent window back at its shell prompt is shown as exited.
-- Any agent with a hook or notify mechanism can call `multitask notify <state>` itself.
+  (`~/.local/state/multitask/claude-settings.json`), layered on top of your own settings, so
+  your `~/.claude` config is untouched. Its hooks call
+  `multitask notify working|needs-input|done`; with `detect_questions`, a turn whose final
+  message ends in a question is recorded as `asked`.
+- **Other agents** show as *running*, state unknown. Two options, neither tested:
+  - Set `quiet_seconds` to judge them by output: silent that long shows as *maybe waiting*.
+    Silence can't tell needs-input from done, or from a long, quiet command.
+  - If the agent can run a command on events, point it at
+    `multitask notify <working|needs-input|asked|done>`. It reports for the session of the
+    pane it runs in (`$TMUX_PANE`) and ignores extra arguments.
+- An agent window back at its shell prompt shows as exited.
 
 Show the waiting count in tmux with `set -g status-right '#(multitask status) %H:%M'`.
+
+## What multitask leaves behind
+
+There's no database; state lives where it belongs:
+
+- **tmux user options** (`@mt_*`) on the sessions it creates. Gone when the sessions are.
+- **git config** `branch.<name>.multitask-base`, removed by git when the branch is deleted.
+- **`~/.local/state/multitask/claude-settings.json`**, the generated hooks file.
+- **A tmux key binding** for `home_key`, until the tmux server restarts
+  (or `tmux unbind-key h`).
+
+To uninstall, `multitask rm` your worktrees (or just kill the sessions), delete the hooks
+file and uninstall the binary.
