@@ -75,13 +75,14 @@ User-facing behaviour is documented in README.md; keep it in sync with changes.
 Distributed through the Homebrew tap `darth-sid/homebrew-tap` as a source formula with
 bottles (`Formula/multitask.rb`):
 
-1. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag is the only place the
-   version is set.
-2. The tap's daily `autobump` workflow sees the new tag and opens a PR updating `url` and
-   `sha256` (or run `brew bump-formula-pr` by hand).
-3. The tap's `tests` workflow builds and tests bottles on the PR.
-4. When green, run the tap's `brew pr-pull` workflow (Actions tab → Run workflow, with the
-   PR number), or `brew pr-pull <PR>` locally. It uploads the bottles, adds the `bottle do`
-   block to the formula and pushes to main.
+1. Make sure `main` is good (`go test ./...`), then tag and push:
+   `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag is the only place the version is set,
+   and pushing it is the only manual release step.
+2. The tap's daily `autobump` workflow (or a manual run of it) sees the new tag and opens a
+   PR updating `url` and `sha256`, using the `HOMEBREW_TAP_TOKEN` secret so the PR triggers CI.
+3. The tap's `tests` workflow builds bottles on the PR and runs the formula's test.
+4. When tests pass, `publish` runs `brew pr-pull` automatically: it uploads the bottles to a
+   GitHub Release on the tap, adds the `bottle do` block and pushes to main. A red PR means
+   nothing was published; fix it and release a new patch version.
 
 Never move or delete a released tag: the formula's sha256 pins the tarball.
