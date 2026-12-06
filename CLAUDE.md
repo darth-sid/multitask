@@ -80,7 +80,7 @@ bottles (`Formula/multitask.rb`):
    and pushing it is the only manual release step.
 2. The tap's daily `autobump` workflow (or a manual run of it) sees the new tag and opens a
    PR updating `url` and `sha256`. It authenticates as a GitHub App (variable
-   `TAP_APP_CLIENT_ID`, secret `TAP_APP_PRIVATE_KEY`) because PRs opened with `GITHUB_TOKEN`
+   `BREW_COMMIT_CLIENT_ID`, secret `BREW_COMMIT_PRIVATE_KEY`) because PRs opened with `GITHUB_TOKEN`
    don't trigger CI; app tokens are minted per run, so nothing needs rotating.
 3. The tap's `tests` workflow builds bottles on the PR and runs the formula's test.
 4. When tests pass, `publish` runs `brew pr-pull` automatically: it uploads the bottles to a
