@@ -393,9 +393,9 @@ func (m *model) scrollDiff(delta int) {
 	m.diffScroll = min(max(m.diffScroll+delta, 0), maxScroll)
 }
 
-// diffPageHeight is the diff lines visible below the preview's title.
+// diffPageHeight is the diff lines visible below the preview's header.
 func (m model) diffPageHeight() int {
-	return max(m.height-5, 1)
+	return max(m.height-4-previewHeaderLines, 1)
 }
 
 func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -710,16 +710,11 @@ func (m model) renderPreview(w, h int) string {
 	if m.previewRole == "diff" {
 		return m.renderDiff(e, w, h)
 	}
-	other := "shell"
-	if m.previewRole == "shell" {
-		other = "diff"
+	detail := ""
+	if m.previewRole == "agent" {
+		detail = e.Agent
 	}
-	window := m.previewRole
-	if m.previewRole == "agent" && e.Agent != "" {
-		window = e.Agent
-	}
-	title := titleStyle.Render(e.Branch) + dimStyle.Render(fmt.Sprintf(" · %s  (tab: %s)", window, other))
-	lines := []string{title}
+	lines := m.previewHeader(e, detail, "", w)
 
 	switch {
 	case !e.HasSession:
@@ -729,7 +724,7 @@ func (m model) renderPreview(w, h int) string {
 		for len(content) > 0 && strings.TrimSpace(ansi.Strip(content[len(content)-1])) == "" {
 			content = content[:len(content)-1]
 		}
-		if extra := len(content) - (h - 1); extra > 0 {
+		if extra := len(content) - (h - previewHeaderLines); extra > 0 {
 			content = content[extra:]
 		}
 		lines = append(lines, content...)
@@ -738,16 +733,20 @@ func (m model) renderPreview(w, h int) string {
 }
 
 func (m model) renderDiff(e app.Entry, w, h int) string {
-	what, other := "diff vs parent", "uncommitted"
+	loaded := m.diff.path == e.Path && m.diff.uncommitted == m.uncommitted
+	detail := "vs parent"
 	if m.diff.parent != "" {
-		what = "diff vs " + m.diff.parent
+		detail = "vs " + m.diff.parent
 	}
 	if m.uncommitted {
-		what, other = "uncommitted", "vs parent"
+		detail = "uncommitted"
 	}
-	title := titleStyle.Render(e.Branch) + dimStyle.Render(fmt.Sprintf(" · %s  (enter: pager · u: %s · tab: agent)", what, other))
-	lines := []string{title}
-	loaded := m.diff.path == e.Path && m.diff.uncommitted == m.uncommitted
+	position := ""
+	if loaded && len(m.diff.lines) > 0 {
+		last := min(m.diffScroll+m.diffPageHeight(), len(m.diff.lines))
+		position = fmt.Sprintf("%d–%d of %d", m.diffScroll+1, last, len(m.diff.lines))
+	}
+	lines := m.previewHeader(e, detail, position, w)
 	switch {
 	case !loaded:
 	case m.diff.err != nil:
@@ -758,6 +757,37 @@ func (m model) renderDiff(e app.Entry, w, h int) string {
 		lines = append(lines, m.diff.lines[min(m.diffScroll, len(m.diff.lines)):]...)
 	}
 	return fitBlock(lines, w, h)
+}
+
+const previewHeaderLines = 2
+
+var (
+	previewTabs  = []string{"agent", "shell", "diff"}
+	previewColor = map[string]string{"agent": "4", "shell": "2", "diff": "5"}
+)
+
+// previewHeader is the preview's tab strip, with the active view highlighted
+// in its own colour, then the branch and detail, then a rule.
+func (m model) previewHeader(e app.Entry, detail, right string, w int) []string {
+	var tabs []string
+	for _, t := range previewTabs {
+		if t == m.previewRole {
+			style := lipgloss.NewStyle().Bold(true).Reverse(true).Foreground(lipgloss.Color(previewColor[t]))
+			tabs = append(tabs, style.Render(" "+t+" "))
+		} else {
+			tabs = append(tabs, dimStyle.Render(" "+t+" "))
+		}
+	}
+	left := strings.Join(tabs, "") + "  " + titleStyle.Render(e.Branch)
+	if detail != "" {
+		left += dimStyle.Render(" · " + detail)
+	}
+	if right != "" {
+		if gap := w - lipgloss.Width(left) - lipgloss.Width(right); gap >= 2 {
+			left += strings.Repeat(" ", gap) + dimStyle.Render(right)
+		}
+	}
+	return []string{left, dimStyle.Render(strings.Repeat("─", w))}
 }
 
 // fitBlock forces lines into exactly w×h cells so the boxes never jitter. The

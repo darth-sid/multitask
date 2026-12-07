@@ -151,7 +151,7 @@ func TestRenderDiff(t *testing.T) {
 		msg  diffMsg
 		want string
 	}{
-		{diffMsg{path: "/wt/feat", parent: "main", lines: []string{"+added"}}, "feat · diff vs main"},
+		{diffMsg{path: "/wt/feat", parent: "main", lines: []string{"+added"}}, "diff   feat · vs main"},
 		{diffMsg{path: "/wt/feat", parent: "main", lines: []string{"+added"}}, "+added"},
 		{diffMsg{path: "/wt/feat", parent: "main"}, "no changes"},
 		{diffMsg{path: "/wt/feat", err: errors.New("no parent branch to diff against")}, "no parent branch to diff against"},
