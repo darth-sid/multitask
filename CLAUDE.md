@@ -72,19 +72,14 @@ User-facing behaviour is documented in README.md; keep it in sync with changes.
 
 ## Releasing
 
-Distributed through the Homebrew tap `darth-sid/homebrew-tap` as a source formula with
-bottles (`Formula/multitask.rb`):
+Shipped via the Homebrew tap `darth-sid/homebrew-tap` (`Formula/multitask.rb`); tap
+mechanics are in the user-level `homebrew-tap` skill. To release: `go test ./...`, then
+`git tag vX.Y.Z && git push origin vX.Y.Z`. Never move or delete a released tag.
 
-1. Make sure `main` is good (`go test ./...`), then tag and push:
-   `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag is the only place the version is set,
-   and pushing it is the only manual release step.
-2. The tap's daily `autobump` workflow (or a manual run of it) sees the new tag and opens a
-   PR updating `url` and `sha256`. It authenticates as a GitHub App (variable
-   `BREW_COMMIT_CLIENT_ID`, secret `BREW_COMMIT_PRIVATE_KEY`) because PRs opened with `GITHUB_TOKEN`
-   don't trigger CI; app tokens are minted per run, so nothing needs rotating.
-3. The tap's `tests` workflow builds bottles on the PR and runs the formula's test.
-4. When tests pass, `publish` runs `brew pr-pull` automatically: it uploads the bottles to a
-   GitHub Release on the tap, adds the `bottle do` block and pushes to main. A red PR means
-   nothing was published; fix it and release a new patch version.
-
-Never move or delete a released tag: the formula's sha256 pins the tarball.
+The formula relies on these, so keep them working:
+- `go build ./cmd/multitask` with `-X main.version=<version>`; `--version` prints it.
+- `multitask completion bash|zsh|fish` runs outside a repo (completions are generated
+  at install).
+- Its test runs `multitask ls` in a fresh `git init` repo with no tmux server and expects
+  "no worktrees yet".
+- Runtime dependency is tmux only; changing that means updating the formula.
