@@ -65,3 +65,51 @@ func TestTree(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), want)
 	}
 }
+
+func treeLines(a *App, entries []Entry) string {
+	var got []string
+	for _, r := range a.Tree(entries) {
+		line := r.Prefix + r.Branch
+		if r.Group != "" {
+			line = "[" + r.Group + "] " + line
+		}
+		got = append(got, line)
+	}
+	return strings.Join(got, "\n")
+}
+
+func TestTreeStaleRecordedBase(t *testing.T) {
+	root := git.Canon(t.TempDir())
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	gitT(t, root, "checkout", "-q", "-b", "feat")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "f1")
+	// The recorded base was deleted, so the parent is inferred from history.
+	gitT(t, root, "config", "branch.feat.multitask-base", "deleted")
+	gitT(t, root, "checkout", "-q", "main")
+
+	a := &App{Root: root}
+	entries := []Entry{{Branch: "feat"}}
+	if got := a.Parent(entries, "feat"); got != "main" {
+		t.Errorf("Parent = %q, want main", got)
+	}
+	if got, want := treeLines(a, entries), "[main] └─ feat"; got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestTreeRecordedBaseCycle(t *testing.T) {
+	root := git.Canon(t.TempDir())
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	gitT(t, root, "branch", "a")
+	gitT(t, root, "branch", "b")
+	gitT(t, root, "config", "branch.a.multitask-base", "b")
+	gitT(t, root, "config", "branch.b.multitask-base", "a")
+
+	a := &App{Root: root}
+	got := treeLines(a, []Entry{{Branch: "a"}, {Branch: "b"}})
+	if want := "[b] └─ a\n   └─ b"; got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}

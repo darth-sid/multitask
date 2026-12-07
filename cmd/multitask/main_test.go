@@ -1,0 +1,43 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/darth-sid/multitask/internal/app"
+	"github.com/darth-sid/multitask/internal/git"
+)
+
+func TestDiffTargetFromCwd(t *testing.T) {
+	dir := git.Canon(t.TempDir())
+	// feat2's path has feat's as a string prefix; only a real parent dir counts.
+	entries := []app.Entry{
+		{Branch: "feat", Path: filepath.Join(dir, "repo.feat")},
+		{Branch: "feat2", Path: filepath.Join(dir, "repo.feat2")},
+	}
+	for _, e := range entries {
+		if err := os.MkdirAll(filepath.Join(e.Path, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := map[string]string{
+		filepath.Join(dir, "repo.feat"):         "feat",
+		filepath.Join(dir, "repo.feat2"):        "feat2",
+		filepath.Join(dir, "repo.feat2", "sub"): "feat2",
+		dir:                                     "",
+	}
+	for cwd, want := range cases {
+		t.Chdir(cwd)
+		e, err := diffTarget(&app.App{}, entries, nil)
+		if want == "" {
+			if err == nil {
+				t.Errorf("from %s: got %s, want an error", cwd, e.Branch)
+			}
+			continue
+		}
+		if err != nil || e.Branch != want {
+			t.Errorf("from %s: got %q, %v; want %s", cwd, e.Branch, err, want)
+		}
+	}
+}

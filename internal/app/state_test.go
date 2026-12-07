@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os/exec"
 	"sort"
 	"strings"
 	"testing"
@@ -113,6 +114,20 @@ func TestEndsWithQuestion(t *testing.T) {
 	for msg, want := range cases {
 		if got := EndsWithQuestion(msg); got != want {
 			t.Errorf("EndsWithQuestion(%q) = %v, want %v", msg, got, want)
+		}
+	}
+}
+
+// ShellQuote output is run by sh (agent commands, the home_key binding), so
+// check it survives a round trip.
+func TestShellQuote(t *testing.T) {
+	for _, s := range []string{"", "plain", "with space", "it's", `"double" $HOME \back`, "new\nline", "''"} {
+		out, err := exec.Command("sh", "-c", "printf %s "+ShellQuote(s)).Output()
+		if err != nil {
+			t.Fatalf("%q: %v", s, err)
+		}
+		if string(out) != s {
+			t.Errorf("round trip of %q gave %q", s, out)
 		}
 	}
 }
