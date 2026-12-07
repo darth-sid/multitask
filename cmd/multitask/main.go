@@ -49,7 +49,7 @@ func rootCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE:         runRoot,
 	}
-	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), homeCmd(), notifyCmd(), statusCmd(), configCmd())
+	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), diffCmd(), homeCmd(), notifyCmd(), statusCmd(), configCmd())
 	return root
 }
 
@@ -410,6 +410,80 @@ func removeCmd() *cobra.Command {
 	cmd.Flags().BoolVarP(&opts.Force, "force", "f", false, "discard uncommitted changes and force-delete the branch")
 	cmd.Flags().BoolVarP(&opts.DeleteBranch, "delete-branch", "D", false, "also delete the branch")
 	return cmd
+}
+
+func diffCmd() *cobra.Command {
+	var uncommitted bool
+	cmd := &cobra.Command{
+		Use:   "diff [name] [-- git-diff-args...]",
+		Short: "Show a worktree's changes against its parent branch",
+		Long: "Show everything a worktree changed since it branched off its parent (the branch it\n" +
+			"sits under in `ls --tree`), uncommitted and untracked files included. With -u, only\n" +
+			"changes since the last commit. Defaults to the worktree you're in.\n\n" +
+			"Uses git's pager and diff settings. Arguments after -- go to git diff, e.g.\n" +
+			"  multitask diff feat/login -- --stat",
+		ValidArgsFunction: completeEntries,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var extra []string
+			if dash := cmd.ArgsLenAtDash(); dash >= 0 {
+				args, extra = args[:dash], args[dash:]
+			}
+			if len(args) > 1 {
+				return fmt.Errorf("accepts at most 1 name, received %d", len(args))
+			}
+			a, err := loadApp()
+			if err != nil {
+				return err
+			}
+			entries, err := a.List()
+			if err != nil {
+				return err
+			}
+			e, err := diffTarget(a, entries, args)
+			if err != nil {
+				return err
+			}
+			parent := ""
+			if !uncommitted {
+				if parent = a.Parent(entries, e.Branch); parent == "" {
+					return fmt.Errorf("%s has no parent branch to diff against; use -u for uncommitted changes", e.Branch)
+				}
+			}
+			c, cleanup, err := a.DiffCommand(e, parent, extra...)
+			defer cleanup()
+			if err != nil {
+				return err
+			}
+			c.Stdin, c.Stdout, c.Stderr = os.Stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()
+			if err := c.Run(); err != nil {
+				// git has already printed why.
+				cmd.SilenceErrors = true
+				return err
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVarP(&uncommitted, "uncommitted", "u", false, "only changes since the last commit")
+	return cmd
+}
+
+// diffTarget finds the named worktree, or the one containing the current
+// directory when no name is given.
+func diffTarget(a *app.App, entries []app.Entry, args []string) (app.Entry, error) {
+	if len(args) == 1 {
+		return a.Find(args[0])
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return app.Entry{}, err
+	}
+	cwd = git.Canon(cwd)
+	for _, e := range entries {
+		if cwd == e.Path || strings.HasPrefix(cwd, e.Path+string(filepath.Separator)) {
+			return e, nil
+		}
+	}
+	return app.Entry{}, errors.New("not inside a multitask worktree; name one: multitask diff <name>")
 }
 
 func configCmd() *cobra.Command {

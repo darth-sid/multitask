@@ -57,6 +57,9 @@ multitask ls                        # worktrees and session status
 multitask ls --tree                 # nested by the branch each was cut from
 multitask attach feat/login         # attach, recreating the session if it's gone
 multitask rm feat/login -D          # remove worktree, kill session, delete branch
+multitask diff feat/login           # everything the branch changed since its parent, untracked files too
+multitask diff -u                   # uncommitted changes only, in the worktree you're in
+multitask diff feat/login -- --stat # pass arguments on to git diff
 multitask status                    # "1 needs input · 2 done" across all repos, for the tmux status line
 multitask config                    # show effective config
 ```
@@ -77,9 +80,10 @@ The list shows each agent's state, most urgent first:
 | ◐ | working | busy; dim ◐ is *running*, state unknown |
 | ○ | exited / stopped | agent quit back to its shell, or the session isn't running |
 
-`*` marks uncommitted changes. The right side live-previews the agent or shell window.
+`*` marks uncommitted changes. The right side live-previews the agent or shell window, or
+the branch's diff.
 
-`enter` attach (starts stopped sessions) · `j/k` move · `tab` agent/shell preview ·
+`enter` attach (starts stopped sessions; in the diff preview, opens the pager) · `a` attach · `j/k` move · `tab` agent/shell/diff preview ·
 `t` tree/list · `n` new (`branch [agent]`) · `b` new branch off the selected one · `d` remove · `q` quit
 
 `t` switches to a branch tree: each branch sits under the one it was cut from, with
@@ -87,6 +91,12 @@ commits ahead (↑) and behind (↓) it. ↓ means the parent moved on: time to 
 Siblings stay sorted by urgency. `multitask new` records the base in git config
 (`branch.<name>.multitask-base`); for other branches the parent is the nearest open
 branch in its history, else `base_branch`.
+
+The diff preview shows everything the branch changed since it left its parent (the branch
+it sits under in the tree), uncommitted and untracked files included: a file summary, then
+the patch. `u` switches to only uncommitted changes. Scroll with `J/K`, `ctrl+d/u` or
+`pgup/pgdn`, or press `enter` to open it full screen in git's pager (`a` attaches from
+the diff preview). `multitask diff` shows the same from any shell.
 
 Inside tmux, `enter` switches client; get back with `prefix + h` (from any session of the
 repo, starting home if needed) or `prefix + L`. multitask binds `home_key` on the tmux server

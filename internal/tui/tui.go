@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"time"
@@ -65,9 +66,15 @@ type model struct {
 	// list refreshes that add, remove or reorder entries.
 	selected string
 
+	// previewRole is "agent", "shell" or "diff".
 	previewRole    string
 	preview        string
 	previewSession string
+
+	// The diff preview: against the parent branch, or only uncommitted changes.
+	uncommitted bool
+	diff        diffMsg
+	diffScroll  int
 
 	mode mode
 	// newBase is the branch to cut from in modeNew; "" uses the configured default.
@@ -91,6 +98,13 @@ type (
 	previewMsg struct {
 		session, role, content string
 	}
+	diffMsg struct {
+		path        string
+		uncommitted bool
+		parent      string
+		lines       []string
+		err         error
+	}
 	listTickMsg    struct{}
 	previewTickMsg struct{}
 	doneMsg        struct {
@@ -98,6 +112,10 @@ type (
 		err    error
 	}
 	attachMsg struct{ session string }
+	pagerMsg  struct {
+		cmd     *exec.Cmd
+		cleanup func()
+	}
 )
 
 func newModel(a *app.App) model {
@@ -152,6 +170,9 @@ func (m model) current() (app.Entry, bool) {
 
 func (m model) capturePreview() tea.Cmd {
 	e, ok := m.current()
+	if m.previewRole == "diff" && ok {
+		return m.loadDiff()
+	}
 	if !ok || !e.HasSession {
 		return nil
 	}
@@ -162,6 +183,90 @@ func (m model) capturePreview() tea.Cmd {
 			content = err.Error()
 		}
 		return previewMsg{e.Session, role, content}
+	}
+}
+
+// maxDiffLines caps what the preview holds; `multitask diff` shows the rest.
+const maxDiffLines = 20000
+
+func (m model) loadDiff() tea.Cmd {
+	row := m.rows[m.cursor]
+	entries := make([]app.Entry, len(m.rows))
+	for i, r := range m.rows {
+		entries[i] = r.Entry
+	}
+	uncommitted, tree, width := m.uncommitted, m.tree, m.previewWidth()
+	return func() tea.Msg {
+		msg := diffMsg{path: row.Path, uncommitted: uncommitted}
+		parent, err := m.diffParent(row, entries, tree, uncommitted)
+		if err != nil {
+			msg.err = err
+			return msg
+		}
+		msg.parent = parent
+		text, err := m.app.DiffText(row.Entry, parent, width)
+		if err != nil {
+			msg.err = err
+			return msg
+		}
+		lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+		if text == "" {
+			lines = nil
+		}
+		if extra := len(lines) - maxDiffLines; extra > 0 {
+			lines = append(lines[:maxDiffLines], dimStyle.Render(fmt.Sprintf("… %d more lines: multitask diff %s", extra, row.Branch)))
+		}
+		for i, l := range lines {
+			// Tabs would throw off width measurement and box alignment.
+			lines[i] = strings.ReplaceAll(l, "\t", "    ")
+		}
+		msg.lines = lines
+		return msg
+	}
+}
+
+// diffParent is the ref a diff compares against: "" for uncommitted changes.
+func (m model) diffParent(row app.TreeRow, entries []app.Entry, tree, uncommitted bool) (string, error) {
+	if uncommitted {
+		return "", nil
+	}
+	parent := row.Parent
+	if !tree {
+		parent = m.app.Parent(entries, row.Branch)
+	}
+	if parent == "" {
+		return "", fmt.Errorf("no parent branch to diff against")
+	}
+	return parent, nil
+}
+
+// openPager shows the selected diff full screen in git's pager.
+func (m model) openPager() tea.Cmd {
+	row := m.rows[m.cursor]
+	entries := make([]app.Entry, len(m.rows))
+	for i, r := range m.rows {
+		entries[i] = r.Entry
+	}
+	tree, uncommitted := m.tree, m.uncommitted
+	return func() tea.Msg {
+		parent, err := m.diffParent(row, entries, tree, uncommitted)
+		if err != nil {
+			return doneMsg{err: err}
+		}
+		cmd, cleanup, err := m.app.DiffCommand(row.Entry, parent)
+		if err != nil {
+			cleanup()
+			return doneMsg{err: err}
+		}
+		// git's default LESS=FRX quits at once on a diff that fits the screen,
+		// which would flash straight back to the TUI.
+		if _, set := os.LookupEnv("LESS"); !set {
+			if cmd.Env == nil {
+				cmd.Env = os.Environ()
+			}
+			cmd.Env = append(cmd.Env, "LESS=RX")
+		}
+		return pagerMsg{cmd, cleanup}
 	}
 }
 
@@ -193,14 +298,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case diffMsg:
+		if e, ok := m.current(); ok && m.previewRole == "diff" && e.Path == msg.path && m.uncommitted == msg.uncommitted {
+			m.diff = msg
+			m.scrollDiff(0)
+		}
+		return m, nil
+
 	case listTickMsg:
 		if m.mode == modeNormal && m.binaryUpdated() {
 			m.reexec = true
 			return m, tea.Quit
 		}
-		return m, tea.Batch(m.loadEntries(), listTick())
+		cmds := []tea.Cmd{m.loadEntries(), listTick()}
+		// Diffs are costlier than a pane capture, so they refresh at the list's pace.
+		if m.previewRole == "diff" {
+			cmds = append(cmds, m.capturePreview())
+		}
+		return m, tea.Batch(cmds...)
 
 	case previewTickMsg:
+		if m.previewRole == "diff" {
+			return m, previewTick()
+		}
 		return m, tea.Batch(m.capturePreview(), previewTick())
 
 	case doneMsg:
@@ -218,6 +338,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, tea.ExecProcess(m.app.Tmux.AttachCommand(msg.session), func(err error) tea.Msg {
+			return doneMsg{err: err}
+		})
+
+	case pagerMsg:
+		return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
+			msg.cleanup()
 			return doneMsg{err: err}
 		})
 
@@ -253,7 +379,23 @@ func (m *model) moveCursor(delta int) tea.Cmd {
 	m.cursor = next
 	m.syncSelection()
 	m.preview = ""
+	m.resetDiff()
 	return m.capturePreview()
+}
+
+func (m *model) resetDiff() {
+	m.diff, m.diffScroll = diffMsg{}, 0
+}
+
+// scrollDiff moves the diff view by delta lines, keeping its last page in view.
+func (m *model) scrollDiff(delta int) {
+	maxScroll := max(len(m.diff.lines)-m.diffPageHeight(), 0)
+	m.diffScroll = min(max(m.diffScroll+delta, 0), maxScroll)
+}
+
+// diffPageHeight is the diff lines visible below the preview's title.
+func (m model) diffPageHeight() int {
+	return max(m.height-5, 1)
 }
 
 func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -266,20 +408,35 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "k", "up":
 		return m, m.moveCursor(-1)
 	case "tab":
-		if m.previewRole == "agent" {
-			m.previewRole = "shell"
-		} else {
-			m.previewRole = "agent"
-		}
+		m.previewRole = map[string]string{"agent": "shell", "shell": "diff", "diff": "agent"}[m.previewRole]
 		m.preview = ""
+		m.resetDiff()
 		return m, m.capturePreview()
+	case "u":
+		if m.previewRole == "diff" {
+			m.uncommitted = !m.uncommitted
+			m.resetDiff()
+			return m, m.capturePreview()
+		}
+	case "J", "K", "ctrl+d", "ctrl+u", "pgdown", "pgup":
+		if m.previewRole == "diff" {
+			page := m.diffPageHeight()
+			m.scrollDiff(map[string]int{"J": 1, "K": -1, "ctrl+d": page / 2, "ctrl+u": -page / 2, "pgdown": page, "pgup": -page}[msg.String()])
+		}
 	case "t":
 		m.tree = !m.tree
 		return m, m.loadEntries()
-	case "enter":
+	case "enter", "a":
 		e, ok := m.current()
 		if !ok {
 			return m, nil
+		}
+		if msg.String() == "enter" && m.previewRole == "diff" {
+			if m.diff.path == e.Path && m.diff.err == nil && len(m.diff.lines) == 0 {
+				m.setStatus("no changes", false)
+				return m, nil
+			}
+			return m, m.openPager()
 		}
 		return m, func() tea.Msg {
 			if !e.HasSession {
@@ -442,7 +599,7 @@ func (m model) View() tea.View {
 	// Two lines for header and footer, two for each box's top and bottom border.
 	innerH := m.height - 4
 	listW := m.listWidth()
-	previewW := max(m.width-listW-4, 10)
+	previewW := m.previewWidth()
 
 	header := titleStyle.Render("multitask") + dimStyle.Render(" · "+m.app.Name)
 	header += m.summary()
@@ -452,6 +609,10 @@ func (m model) View() tea.View {
 	)
 	v.SetContent(header + "\n" + body + "\n" + ansi.Truncate(m.renderFooter(), m.width, "…"))
 	return v
+}
+
+func (m model) previewWidth() int {
+	return max(m.width-m.listWidth()-4, 10)
 }
 
 func (m model) listWidth() int {
@@ -546,9 +707,12 @@ func (m model) renderPreview(w, h int) string {
 	if !ok {
 		return fitBlock(nil, w, h)
 	}
+	if m.previewRole == "diff" {
+		return m.renderDiff(e, w, h)
+	}
 	other := "shell"
 	if m.previewRole == "shell" {
-		other = "agent"
+		other = "diff"
 	}
 	window := m.previewRole
 	if m.previewRole == "agent" && e.Agent != "" {
@@ -569,6 +733,29 @@ func (m model) renderPreview(w, h int) string {
 			content = content[extra:]
 		}
 		lines = append(lines, content...)
+	}
+	return fitBlock(lines, w, h)
+}
+
+func (m model) renderDiff(e app.Entry, w, h int) string {
+	what, other := "diff vs parent", "uncommitted"
+	if m.diff.parent != "" {
+		what = "diff vs " + m.diff.parent
+	}
+	if m.uncommitted {
+		what, other = "uncommitted", "vs parent"
+	}
+	title := titleStyle.Render(e.Branch) + dimStyle.Render(fmt.Sprintf(" · %s  (enter: pager · u: %s · tab: agent)", what, other))
+	lines := []string{title}
+	loaded := m.diff.path == e.Path && m.diff.uncommitted == m.uncommitted
+	switch {
+	case !loaded:
+	case m.diff.err != nil:
+		lines = append(lines, "", errStyle.Render(m.diff.err.Error()))
+	case len(m.diff.lines) == 0:
+		lines = append(lines, "", dimStyle.Render("no changes"))
+	default:
+		lines = append(lines, m.diff.lines[min(m.diffScroll, len(m.diff.lines)):]...)
 	}
 	return fitBlock(lines, w, h)
 }
@@ -601,5 +788,8 @@ func (m model) renderFooter() string {
 		}
 		return m.status
 	}
-	return dimStyle.Render("enter attach · j/k move · tab agent/shell · t tree/list · n new · b branch off · d delete · q quit")
+	if m.previewRole == "diff" {
+		return dimStyle.Render("enter open in pager · a attach · j/k move · J/K ctrl+d/u scroll · u uncommitted/vs parent · tab agent · t tree/list · q quit")
+	}
+	return dimStyle.Render("enter attach · j/k move · tab agent/shell/diff · t tree/list · n new · b branch off · d delete · q quit")
 }

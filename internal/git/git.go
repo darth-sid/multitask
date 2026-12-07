@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -203,4 +204,50 @@ func AheadBehind(repo, branch, base string) (ahead, behind int, err error) {
 	}
 	_, err = fmt.Sscanf(out, "%d %d", &ahead, &behind)
 	return ahead, behind, err
+}
+
+// RefExists reports whether ref resolves to a commit.
+func RefExists(repo, ref string) bool {
+	_, err := run(repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	return err == nil
+}
+
+// DiffCommand returns `git diff args...` run in the worktree at dir, with
+// untracked files shown as new files. They are marked intent-to-add in a
+// throwaway copy of the index, so the worktree's own index is never touched.
+// Call cleanup once the command has finished.
+func DiffCommand(dir string, args ...string) (cmd *exec.Cmd, cleanup func(), err error) {
+	cleanup = func() {}
+	cmd = exec.Command("git", append([]string{"-C", dir, "diff"}, args...)...)
+	index, err := run(dir, "rev-parse", "--path-format=absolute", "--git-path", "index")
+	if err != nil {
+		return nil, cleanup, err
+	}
+	data, err := os.ReadFile(index)
+	if err != nil {
+		// No index yet: diffing without untracked files beats failing.
+		return cmd, cleanup, nil
+	}
+	tmp, err := os.CreateTemp("", "multitask-index-*")
+	if err != nil {
+		return nil, cleanup, err
+	}
+	cleanup = func() { os.Remove(tmp.Name()) }
+	_, werr := tmp.Write(data)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		cleanup()
+		return nil, func() {}, werr
+	}
+	env := append(os.Environ(), "GIT_INDEX_FILE="+tmp.Name())
+	add := exec.Command("git", "-C", dir, "add", "--intent-to-add", "--", ".")
+	add.Env = env
+	if out, err := add.CombinedOutput(); err != nil {
+		cleanup()
+		return nil, func() {}, fmt.Errorf("git add -N: %s", strings.TrimSpace(string(out)))
+	}
+	cmd.Env = env
+	return cmd, cleanup, nil
 }

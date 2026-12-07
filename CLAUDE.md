@@ -27,7 +27,8 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 - `cmd/multitask/main.go`: cobra commands, shell completions, `bindHomeKey`.
 - `internal/app`: core logic. `app.go` joins worktrees with sessions (`List`, `Create`,
   `Remove`); `state.go` resolves agent state and writes the Claude hooks file; `tree.go`
-  builds the branch tree.
+  builds the branch tree and resolves a branch's parent; `diff.go` diffs a worktree against
+  its parent's merge-base or HEAD.
 - `internal/tmux`: all tmux calls.
 - `internal/git`: all git calls.
 - `internal/config`: TOML config, layered defaults → `~/.config/multitask/config.toml` →
@@ -97,6 +98,8 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
   it keeps creating sessions with stale hook code.
 - Worktrees live flat in the XDG data dir as `{repo}.{branch}` — keeps repos' parent
   folders clean, and `rm` leaves no empty folders.
+- Diffs show untracked files by marking them intent-to-add in a temp copy of the index
+  (`GIT_INDEX_FILE`) — never touch the worktree's real index, the agent is using it.
 - Branch tree parents: a recorded base wins if it still resolves, else the nearest strict
   ancestor among open branches and the base branch, excluding branches at the same tip —
   a fresh branch would otherwise look like its base's parent.

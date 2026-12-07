@@ -98,86 +98,111 @@ func (a *App) Tree(entries []Entry) []TreeRow {
 	return out
 }
 
-// resolveParents fills in each row's parent and its distance from it. A base
-// recorded at creation wins; otherwise the parent is inferred as the nearest
-// open branch (or the base branch) whose tip is in the branch's history.
+// resolveParents fills in each row's parent and its distance from it.
 func (a *App) resolveParents(rows []TreeRow) {
-	tips := git.Tips(a.Root)
-	recorded := git.BranchBases(a.Root)
-	fallback := a.Config.BaseBranch
-	if fallback == "" {
-		fallback = git.CurrentBranch(a.Root)
-	}
-
-	// Candidates are tried in a fixed order so ties between branches at the
-	// same commit resolve the same way every refresh, preferring the base.
-	var candidates []string
-	if _, ok := tips[fallback]; ok {
-		candidates = append(candidates, fallback)
-	}
-	var open []string
-	for _, r := range rows {
-		if _, ok := tips[r.Branch]; ok && r.Branch != fallback {
-			open = append(open, r.Branch)
-		}
-	}
-	sort.Strings(open)
-	candidates = append(candidates, open...)
-
-	merged := map[string]map[string]bool{}
-	mergedInto := func(ref string) map[string]bool {
-		if m, ok := merged[ref]; ok {
-			return m
-		}
-		m := map[string]bool{}
-		for _, b := range git.MergedInto(a.Root, ref) {
-			m[b] = true
-		}
-		merged[ref] = m
-		return m
-	}
-
+	f := a.newParentFinder(rows)
 	for i := range rows {
 		r := &rows[i]
-		tip, ok := tips[r.Branch]
-		if !ok {
-			continue
-		}
-		if base := recorded[r.Branch]; base != "" {
-			if ahead, behind, err := git.AheadBehind(a.Root, r.Branch, base); err == nil {
-				r.Parent, r.Ahead, r.Behind, r.HasCounts = base, ahead, behind, true
-				continue
-			}
-		}
-
-		// A candidate at the branch's own tip can't be told apart from a
-		// child, so only strict ancestors count.
-		ancestors := mergedInto(r.Branch)
-		var found []string
-		for _, c := range candidates {
-			if c != r.Branch && ancestors[c] && tips[c] != tip {
-				found = append(found, c)
-			}
-		}
-		r.Parent = fallback
-		for _, c := range found {
-			nearest := true
-			for _, d := range found {
-				if tips[d] != tips[c] && mergedInto(d)[c] {
-					nearest = false
-					break
-				}
-			}
-			if nearest {
-				r.Parent = c
-				break
-			}
-		}
-		if r.Parent == "" {
+		if r.Parent = f.parent(r.Branch); r.Parent == "" {
 			continue
 		}
 		if ahead, behind, err := git.AheadBehind(a.Root, r.Branch, r.Parent); err == nil {
 			r.Ahead, r.Behind, r.HasCounts = ahead, behind, true
 		}
 	}
+}
+
+// Parent returns the ref branch was cut from, as the tree shows it, or "" if
+// it has none (e.g. a detached worktree). entries are the open worktrees.
+func (a *App) Parent(entries []Entry, branch string) string {
+	rows := make([]TreeRow, len(entries))
+	for i, e := range entries {
+		rows[i].Entry = e
+	}
+	return a.newParentFinder(rows).parent(branch)
+}
+
+type parentFinder struct {
+	root       string
+	tips       map[string]string
+	recorded   map[string]string
+	fallback   string
+	candidates []string
+	merged     map[string]map[string]bool
+}
+
+func (a *App) newParentFinder(rows []TreeRow) *parentFinder {
+	f := &parentFinder{
+		root:     a.Root,
+		tips:     git.Tips(a.Root),
+		recorded: git.BranchBases(a.Root),
+		fallback: a.Config.BaseBranch,
+		merged:   map[string]map[string]bool{},
+	}
+	if f.fallback == "" {
+		f.fallback = git.CurrentBranch(a.Root)
+	}
+
+	// Candidates are tried in a fixed order so ties between branches at the
+	// same commit resolve the same way every refresh, preferring the base.
+	if _, ok := f.tips[f.fallback]; ok {
+		f.candidates = append(f.candidates, f.fallback)
+	}
+	var open []string
+	for _, r := range rows {
+		if _, ok := f.tips[r.Branch]; ok && r.Branch != f.fallback {
+			open = append(open, r.Branch)
+		}
+	}
+	sort.Strings(open)
+	f.candidates = append(f.candidates, open...)
+	return f
+}
+
+func (f *parentFinder) mergedInto(ref string) map[string]bool {
+	if m, ok := f.merged[ref]; ok {
+		return m
+	}
+	m := map[string]bool{}
+	for _, b := range git.MergedInto(f.root, ref) {
+		m[b] = true
+	}
+	f.merged[ref] = m
+	return m
+}
+
+// parent picks a base recorded at creation if it still resolves; otherwise
+// the nearest open branch (or the base branch) whose tip is in the branch's
+// history.
+func (f *parentFinder) parent(branch string) string {
+	tip, ok := f.tips[branch]
+	if !ok {
+		return ""
+	}
+	if base := f.recorded[branch]; base != "" && git.RefExists(f.root, base) {
+		return base
+	}
+
+	// A candidate at the branch's own tip can't be told apart from a
+	// child, so only strict ancestors count.
+	ancestors := f.mergedInto(branch)
+	var found []string
+	for _, c := range f.candidates {
+		if c != branch && ancestors[c] && f.tips[c] != tip {
+			found = append(found, c)
+		}
+	}
+	for _, c := range found {
+		nearest := true
+		for _, d := range found {
+			if f.tips[d] != f.tips[c] && f.mergedInto(d)[c] {
+				nearest = false
+				break
+			}
+		}
+		if nearest {
+			return c
+		}
+	}
+	return f.fallback
 }
