@@ -72,8 +72,8 @@ User-facing behaviour is documented in README.md; keep it in sync with changes.
 
 ## Releasing
 
-Shipped via the Homebrew tap `darth-sid/homebrew-tap` (`Formula/multitask.rb`); tap
-mechanics are in the user-level `homebrew-tap` skill. To release: `go test ./...`, then
+Shipped via the Homebrew tap `darth-sid/homebrew-tap` (`Formula/multitask.rb`); how the
+tap works is in that repo's `CLAUDE.md`. To release: `go test ./...`, then
 `git tag vX.Y.Z && git push origin vX.Y.Z`. Never move or delete a released tag.
 
 The formula relies on these, so keep them working:
