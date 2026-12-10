@@ -58,18 +58,26 @@ func runRoot(cmd *cobra.Command, args []string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return runList(cmd, args)
 	}
-	a, err := loadApp()
+	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	bindHomeKey(a)
-	return tui.Run(a)
+	ws, err := app.NewWorkspace(cwd)
+	if err != nil {
+		return err
+	}
+	bindHomeKey(ws.Tmux)
+	return tui.Run(ws)
 }
 
 // bindHomeKey is applied on every run rather than via tmux.conf, so the
 // binding follows the config and survives tmux server restarts.
-func bindHomeKey(a *app.App) {
-	key := a.Config.HomeKey
+func bindHomeKey(t *tmux.Client) {
+	cfg, err := config.Load("")
+	if err != nil {
+		return
+	}
+	key := cfg.HomeKey
 	if key == "" || key == config.AgentNone {
 		return
 	}
@@ -78,7 +86,7 @@ func bindHomeKey(a *app.App) {
 		return
 	}
 	shellCmd := fmt.Sprintf("cd #{q:pane_current_path} && %s home --client #{q:client_name}", app.ShellQuote(exe))
-	if err := a.Tmux.BindPrefixKey(key, shellCmd); err != nil {
+	if err := t.BindPrefixKey(key, shellCmd); err != nil {
 		fmt.Fprintln(os.Stderr, "warning: home_key:", err)
 	}
 }
@@ -171,33 +179,47 @@ func homeCmd() *cobra.Command {
 	var client string
 	cmd := &cobra.Command{
 		Use:   "home",
-		Short: "Attach to a tmux session that keeps the TUI running for this repo",
+		Short: "Attach to the tmux session that keeps the TUI running",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			a, err := loadApp()
+			cwd, err := os.Getwd()
 			if err != nil {
 				return err
 			}
-			name := config.Slug(a.Name)
-			if !a.Tmux.HasSession(name) {
+			// Outside a repo is fine: the TUI shows every repo it can find.
+			root, _ := git.RepoRoot(cwd)
+			dir := root
+			if dir == "" {
+				if dir, err = os.UserHomeDir(); err != nil {
+					return err
+				}
+			}
+			t := tmux.New()
+			if !t.HasSession(app.HomeSession) {
 				exe, err := os.Executable()
 				if err != nil {
 					return err
 				}
-				if err := a.Tmux.NewCommandSession(name, a.Root, exe); err != nil {
+				if err := t.NewCommandSession(app.HomeSession, dir, exe); err != nil {
+					return err
+				}
+			}
+			// A running TUI learns of a repo with no worktrees only from this.
+			if root != "" {
+				if err := t.AddHomeRepo(app.HomeSession, root); err != nil {
 					return err
 				}
 			}
 			// Quitting the TUI ends this session; move the client to the most
 			// recent remaining session instead of detaching it from tmux.
-			if err := a.Tmux.SetSessionOption(name, "detach-on-destroy", "off"); err != nil {
+			if err := t.SetSessionOption(app.HomeSession, "detach-on-destroy", "off"); err != nil {
 				return err
 			}
-			bindHomeKey(a)
+			bindHomeKey(t)
 			if client != "" {
-				return a.Tmux.SwitchNamedClient(client, name)
+				return t.SwitchNamedClient(client, app.HomeSession)
 			}
-			return a.Tmux.Attach(name)
+			return t.Attach(app.HomeSession)
 		},
 	}
 	// Set by the home_key binding, which runs outside any pane.
@@ -234,7 +256,7 @@ func newCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "created %s at %s\n", e.Session, e.Path)
-			bindHomeKey(a)
+			bindHomeKey(a.Tmux)
 			if detach {
 				return nil
 			}
@@ -375,7 +397,7 @@ func attachCmd() *cobra.Command {
 				}
 				fmt.Fprintf(cmd.OutOrStdout(), "started %s\n", e.Session)
 			}
-			bindHomeKey(a)
+			bindHomeKey(a.Tmux)
 			return a.Tmux.Attach(e.Session)
 		},
 		ValidArgsFunction: completeEntries,

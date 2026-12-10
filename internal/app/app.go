@@ -54,6 +54,38 @@ func (a *App) SessionName(branch string) string {
 	return config.Slug(a.Name) + "/" + config.Slug(branch)
 }
 
+// qualifiedName tells apart repos whose folders share a name.
+func (a *App) qualifiedName() string {
+	return filepath.Base(filepath.Dir(a.Root)) + "-" + a.Name
+}
+
+// newSessionName is SessionName unless another repo's session already has it.
+func (a *App) newSessionName(branch string) (string, error) {
+	name := a.SessionName(branch)
+	sessions, err := a.Tmux.ManagedSessions()
+	if err != nil {
+		return "", err
+	}
+	for _, s := range sessions {
+		if s.Name == name && git.Canon(s.Repo) != a.Root {
+			return config.Slug(a.qualifiedName()) + "/" + config.Slug(branch), nil
+		}
+	}
+	return name, nil
+}
+
+// newWorktreePath avoids a directory taken by a same-named repo.
+func (a *App) newWorktreePath(branch string) (string, error) {
+	path, err := a.Config.WorktreePath(a.Root, a.Name, branch)
+	if err != nil {
+		return "", err
+	}
+	if root, err := git.RepoRoot(path); err == nil && root != a.Root {
+		return a.Config.WorktreePath(a.Root, a.qualifiedName(), branch)
+	}
+	return path, nil
+}
+
 func (a *App) List() ([]Entry, error) {
 	wts, err := git.Worktrees(a.Root)
 	if err != nil {
@@ -63,7 +95,19 @@ func (a *App) List() ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return a.join(wts, sessions), nil
+}
 
+// entries is List for callers that already have the sessions.
+func (a *App) entries(sessions []tmux.Session) ([]Entry, error) {
+	wts, err := git.Worktrees(a.Root)
+	if err != nil {
+		return nil, err
+	}
+	return a.join(wts, sessions), nil
+}
+
+func (a *App) join(wts []git.Worktree, sessions []tmux.Session) []Entry {
 	now := time.Now()
 	byPath := map[string]*Entry{}
 	var entries []*Entry
@@ -111,7 +155,7 @@ func (a *App) List() ([]Entry, error) {
 		}
 		out[i] = *e
 	}
-	return out, nil
+	return out
 }
 
 // less puts sessions needing attention first, longest-waiting at the top.
@@ -150,14 +194,17 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 	if opts.Branch == "" {
 		return Entry{}, errors.New("branch name required")
 	}
-	path, err := a.Config.WorktreePath(a.Root, a.Name, opts.Branch)
+	path, err := a.newWorktreePath(opts.Branch)
 	if err != nil {
 		return Entry{}, err
 	}
 	if _, err := os.Stat(path); err == nil {
 		return Entry{}, fmt.Errorf("%s already exists", path)
 	}
-	session := a.SessionName(opts.Branch)
+	session, err := a.newSessionName(opts.Branch)
+	if err != nil {
+		return Entry{}, err
+	}
 	if a.Tmux.HasSession(session) {
 		return Entry{}, fmt.Errorf("tmux session %q already exists", session)
 	}
@@ -228,6 +275,13 @@ func (a *App) StartSession(e *Entry, agent string) error {
 		agent = ""
 	} else {
 		agentCmd = withHooks(agentCmd)
+	}
+	if e.Session == a.SessionName(e.Branch) {
+		name, err := a.newSessionName(e.Branch)
+		if err != nil {
+			return err
+		}
+		e.Session = name
 	}
 	err := a.Tmux.CreateSession(tmux.CreateSpec{
 		Name:     e.Session,

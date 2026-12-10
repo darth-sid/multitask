@@ -22,8 +22,13 @@ const (
 	previewInterval = 500 * time.Millisecond
 )
 
-func Run(a *app.App) error {
-	final, err := tea.NewProgram(newModel(a)).Run()
+func Run(ws *app.Workspace) error {
+	m := newModel(ws)
+	// Start on the repo multitask was run from.
+	if cwd, err := os.Getwd(); err == nil {
+		m.selectedRepo = ws.RootOf(cwd)
+	}
+	final, err := tea.NewProgram(m).Run()
 	if err != nil {
 		return err
 	}
@@ -57,7 +62,7 @@ const (
 )
 
 type model struct {
-	app *app.App
+	ws *app.Workspace
 	// rows are the entries in display order; in list view they carry no tree data.
 	rows   []app.TreeRow
 	tree   bool
@@ -65,6 +70,8 @@ type model struct {
 	// selected tracks the highlighted worktree by path so the cursor survives
 	// list refreshes that add, remove or reorder entries.
 	selected string
+	// selectedRepo is where the cursor goes when selected disappears.
+	selectedRepo string
 
 	// previewRole is "agent", "shell" or "diff".
 	previewRole    string
@@ -77,6 +84,8 @@ type model struct {
 	diffScroll  int
 
 	mode mode
+	// newRepo is where modeNew creates the worktree.
+	newRepo *app.App
 	// newBase is the branch to cut from in modeNew; "" uses the configured default.
 	newBase string
 	input   textinput.Model
@@ -118,11 +127,11 @@ type (
 	}
 )
 
-func newModel(a *app.App) model {
+func newModel(ws *app.Workspace) model {
 	in := textinput.New()
 	in.Prompt = "new: "
 	in.Placeholder = "branch [agent]"
-	m := model{app: a, previewRole: "agent", input: in}
+	m := model{ws: ws, previewRole: "agent", input: in}
 	if exe, err := os.Executable(); err == nil {
 		if info, err := os.Stat(exe); err == nil {
 			m.exe, m.exeModTime = exe, info.ModTime()
@@ -146,26 +155,40 @@ func previewTick() tea.Cmd {
 func (m model) loadEntries() tea.Cmd {
 	tree := m.tree
 	return func() tea.Msg {
-		entries, err := m.app.List()
-		if err != nil {
-			return entriesMsg{err: err}
-		}
-		if tree {
-			return entriesMsg{rows: m.app.Tree(entries)}
-		}
-		rows := make([]app.TreeRow, len(entries))
-		for i, e := range entries {
-			rows[i].Entry = e
-		}
-		return entriesMsg{rows: rows}
+		rows, err := m.ws.Rows(tree)
+		return entriesMsg{rows: rows, err: err}
 	}
 }
 
+// current is the selected worktree; a repo placeholder row is not one.
 func (m model) current() (app.Entry, bool) {
-	if m.cursor < 0 || m.cursor >= len(m.rows) {
+	row, ok := m.currentRow()
+	if !ok || row.Empty {
 		return app.Entry{}, false
 	}
-	return m.rows[m.cursor].Entry, true
+	return row.Entry, true
+}
+
+func (m model) currentRow() (app.TreeRow, bool) {
+	if m.cursor < 0 || m.cursor >= len(m.rows) {
+		return app.TreeRow{}, false
+	}
+	return m.rows[m.cursor], true
+}
+
+// repoEntries are the worktrees sharing row's repo.
+func (m model) repoEntries(row app.TreeRow) []app.Entry {
+	var entries []app.Entry
+	for _, r := range m.rows {
+		if r.Repo == row.Repo && !r.Empty {
+			entries = append(entries, r.Entry)
+		}
+	}
+	return entries
+}
+
+func (m model) multiRepo() bool {
+	return len(m.rows) > 0 && m.rows[0].Repo != m.rows[len(m.rows)-1].Repo
 }
 
 func (m model) capturePreview() tea.Cmd {
@@ -178,7 +201,7 @@ func (m model) capturePreview() tea.Cmd {
 	}
 	role := m.previewRole
 	return func() tea.Msg {
-		content, err := m.app.Tmux.CaptureWindow(e.Session, role)
+		content, err := m.ws.Tmux.CaptureWindow(e.Session, role)
 		if err != nil {
 			content = err.Error()
 		}
@@ -191,10 +214,7 @@ const maxDiffLines = 20000
 
 func (m model) loadDiff() tea.Cmd {
 	row := m.rows[m.cursor]
-	entries := make([]app.Entry, len(m.rows))
-	for i, r := range m.rows {
-		entries[i] = r.Entry
-	}
+	entries := m.repoEntries(row)
 	uncommitted, tree, width := m.uncommitted, m.tree, m.previewWidth()
 	return func() tea.Msg {
 		msg := diffMsg{path: row.Path, uncommitted: uncommitted}
@@ -204,7 +224,7 @@ func (m model) loadDiff() tea.Cmd {
 			return msg
 		}
 		msg.parent = parent
-		text, err := m.app.DiffText(row.Entry, parent, width)
+		text, err := row.Repo.DiffText(row.Entry, parent, width)
 		if err != nil {
 			msg.err = err
 			return msg
@@ -232,7 +252,7 @@ func (m model) diffParent(row app.TreeRow, entries []app.Entry, tree, uncommitte
 	}
 	parent := row.Parent
 	if !tree {
-		parent = m.app.Parent(entries, row.Branch)
+		parent = row.Repo.Parent(entries, row.Branch)
 	}
 	if parent == "" {
 		return "", fmt.Errorf("no parent branch to diff against")
@@ -243,17 +263,14 @@ func (m model) diffParent(row app.TreeRow, entries []app.Entry, tree, uncommitte
 // openPager shows the selected diff full screen in git's pager.
 func (m model) openPager() tea.Cmd {
 	row := m.rows[m.cursor]
-	entries := make([]app.Entry, len(m.rows))
-	for i, r := range m.rows {
-		entries[i] = r.Entry
-	}
+	entries := m.repoEntries(row)
 	tree, uncommitted := m.tree, m.uncommitted
 	return func() tea.Msg {
 		parent, err := m.diffParent(row, entries, tree, uncommitted)
 		if err != nil {
 			return doneMsg{err: err}
 		}
-		cmd, cleanup, err := m.app.DiffCommand(row.Entry, parent)
+		cmd, cleanup, err := row.Repo.DiffCommand(row.Entry, parent)
 		if err != nil {
 			cleanup()
 			return doneMsg{err: err}
@@ -283,13 +300,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.rows = msg.rows
-		m.cursor = 0
-		for i, r := range m.rows {
-			if r.Path == m.selected {
-				m.cursor = i
-			}
-		}
-		m.syncSelection()
+		m.restoreCursor()
 		return m, nil
 
 	case previewMsg:
@@ -334,10 +345,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case attachMsg:
 		if tmux.InsideTmux() {
 			return m, func() tea.Msg {
-				return doneMsg{err: m.app.Tmux.SwitchClient(msg.session)}
+				return doneMsg{err: m.ws.Tmux.SwitchClient(msg.session)}
 			}
 		}
-		return m, tea.ExecProcess(m.app.Tmux.AttachCommand(msg.session), func(err error) tea.Msg {
+		return m, tea.ExecProcess(m.ws.Tmux.AttachCommand(msg.session), func(err error) tea.Msg {
 			return doneMsg{err: err}
 		})
 
@@ -364,11 +375,31 @@ func (m *model) setStatus(s string, isErr bool) {
 }
 
 func (m *model) syncSelection() {
-	if e, ok := m.current(); ok {
-		m.selected = e.Path
-	} else {
-		m.selected = ""
+	m.selected = ""
+	if row, ok := m.currentRow(); ok {
+		m.selected = row.Path
+		m.selectedRepo = ""
+		if row.Repo != nil {
+			m.selectedRepo = row.Repo.Root
+		}
 	}
+}
+
+// restoreCursor finds the selected row after a refresh, falling back to the
+// first row of its repo.
+func (m *model) restoreCursor() {
+	m.cursor = 0
+	for i := len(m.rows) - 1; i >= 0; i-- {
+		if r := m.rows[i]; r.Repo != nil && r.Repo.Root == m.selectedRepo {
+			m.cursor = i
+		}
+	}
+	for i, r := range m.rows {
+		if r.Path == m.selected {
+			m.cursor = i
+		}
+	}
+	m.syncSelection()
 }
 
 func (m *model) moveCursor(delta int) tea.Cmd {
@@ -431,6 +462,7 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
+		repo := m.rows[m.cursor].Repo
 		if msg.String() == "enter" && m.previewRole == "diff" {
 			if m.diff.path == e.Path && m.diff.err == nil && len(m.diff.lines) == 0 {
 				m.setStatus("no changes", false)
@@ -440,7 +472,7 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, func() tea.Msg {
 			if !e.HasSession {
-				if err := m.app.StartSession(&e, ""); err != nil {
+				if err := repo.StartSession(&e, ""); err != nil {
 					return doneMsg{err: err}
 				}
 			}
@@ -465,11 +497,24 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) startNew(base string) tea.Cmd {
-	m.mode, m.newBase = modeNew, base
-	m.input.Prompt = "new: "
-	if base != "" {
-		m.input.Prompt = "new off " + base + ": "
+	row, ok := m.currentRow()
+	if !ok {
+		m.setStatus("no repo to create in: run multitask inside one", true)
+		return nil
 	}
+	if row.Err != "" {
+		m.setStatus(row.Err, true)
+		return nil
+	}
+	m.mode, m.newRepo, m.newBase = modeNew, row.Repo, base
+	prompt := "new"
+	if m.multiRepo() {
+		prompt += " in " + row.Repo.Name
+	}
+	if base != "" {
+		prompt += " off " + base
+	}
+	m.input.Prompt = prompt + ": "
 	m.input.Reset()
 	return m.input.Focus()
 }
@@ -492,8 +537,9 @@ func (m model) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			opts.Agent = strings.Join(fields[1:], " ")
 		}
 		m.setStatus("creating "+opts.Branch+"…", false)
+		repo := m.newRepo
 		return m, func() tea.Msg {
-			e, err := m.app.Create(opts)
+			e, err := repo.Create(opts)
 			return doneMsg{status: "created " + e.Session, err: err}
 		}
 	}
@@ -509,8 +555,9 @@ func (m model) updateConfirmDelete(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.setStatus("removing "+e.Branch+"…", false)
+	repo := m.rows[m.cursor].Repo
 	return m, func() tea.Msg {
-		err := m.app.Remove(e, app.RemoveOpts{})
+		err := repo.Remove(e, app.RemoveOpts{})
 		if err != nil {
 			err = fmt.Errorf("%w; use `multitask rm -f %s` to force", err, e.Branch)
 		}
@@ -591,7 +638,7 @@ func (m model) summary() string {
 func (m model) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
-	v.WindowTitle = "multitask · " + m.app.Name
+	v.WindowTitle = "multitask"
 	if m.width == 0 || m.height < 6 {
 		return v
 	}
@@ -601,8 +648,7 @@ func (m model) View() tea.View {
 	listW := m.listWidth()
 	previewW := m.previewWidth()
 
-	header := titleStyle.Render("multitask") + dimStyle.Render(" · "+m.app.Name)
-	header += m.summary()
+	header := titleStyle.Render("multitask") + m.summary()
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
 		borderStyle.Render(m.renderList(listW, innerH)),
 		borderStyle.Render(m.renderPreview(previewW, innerH)),
@@ -619,7 +665,10 @@ func (m model) listWidth() int {
 	w := 28
 	now := time.Now()
 	for _, r := range m.rows {
-		w = max(w, ansi.StringWidth(r.Prefix)+len(r.Branch)+len(label(r.Entry, now))+len(counts(r))+7)
+		w = max(w, len(r.Heading)+2)
+		if !r.Empty {
+			w = max(w, ansi.StringWidth(r.Prefix)+len(r.Branch)+len(label(r.Entry, now))+len(counts(r))+7)
+		}
 		if r.Group != "" {
 			w = max(w, len(r.Group)+2)
 		}
@@ -629,12 +678,18 @@ func (m model) listWidth() int {
 
 func (m model) renderList(w, h int) string {
 	if len(m.rows) == 0 {
-		return fitBlock([]string{dimStyle.Render("no worktrees"), dimStyle.Render("press n to create one")}, w, h)
+		return fitBlock([]string{dimStyle.Render("no repos"), dimStyle.Render("run multitask inside one")}, w, h)
 	}
 	now := time.Now()
 	var lines []string
 	cursorLine := 0
 	for i, r := range m.rows {
+		if r.Heading != "" {
+			if i > 0 {
+				lines = append(lines, "")
+			}
+			lines = append(lines, titleStyle.Render(ansi.Truncate(r.Heading, w, "…")))
+		}
 		if r.Group != "" {
 			lines = append(lines, dimStyle.Render(ansi.Truncate(r.Group, w, "…")))
 		}
@@ -648,6 +703,16 @@ func (m model) renderList(w, h int) string {
 }
 
 func (m model) renderRow(r app.TreeRow, selected bool, w int, now time.Time) string {
+	if r.Empty {
+		text, style := "  no worktrees", dimStyle
+		if r.Err != "" {
+			text, style = "  can't load", errStyle
+		}
+		if selected {
+			style = selectedStyle
+		}
+		return style.Render(ansi.Truncate(text, w, "…"))
+	}
 	ind := indicators[kind(r.Entry)]
 	lbl := label(r.Entry, now)
 	dirty := " "
@@ -705,7 +770,17 @@ func countsStyled(r app.TreeRow) string {
 func (m model) renderPreview(w, h int) string {
 	e, ok := m.current()
 	if !ok {
-		return fitBlock(nil, w, h)
+		row, ok := m.currentRow()
+		if !ok {
+			return fitBlock(nil, w, h)
+		}
+		lines := []string{titleStyle.Render(row.Repo.Name) + dimStyle.Render(" · "+row.Repo.Root), ""}
+		if row.Err != "" {
+			lines = append(lines, errStyle.Render(row.Err))
+		} else {
+			lines = append(lines, dimStyle.Render("press n to create a worktree"))
+		}
+		return fitBlock(lines, w, h)
 	}
 	if m.previewRole == "diff" {
 		return m.renderDiff(e, w, h)

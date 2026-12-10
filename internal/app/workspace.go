@@ -1,0 +1,171 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"sync"
+
+	"github.com/darth-sid/multitask/internal/config"
+	"github.com/darth-sid/multitask/internal/git"
+	"github.com/darth-sid/multitask/internal/tmux"
+)
+
+// HomeSession is the one tmux session that keeps the TUI running.
+const HomeSession = "multitask"
+
+// Workspace is every repository the TUI shows.
+type Workspace struct {
+	Tmux *tmux.Client
+
+	listed []string
+
+	// Rows are loaded off the UI goroutine, and refreshes can overlap.
+	mu sync.Mutex
+	// seen keeps a repo listed after its last worktree and session are gone.
+	seen map[string]bool
+	apps map[string]*App
+}
+
+// NewWorkspace includes the repo containing dir, if there is one.
+func NewWorkspace(dir string) (*Workspace, error) {
+	cfg, err := config.Load("")
+	if err != nil {
+		return nil, err
+	}
+	w := &Workspace{Tmux: tmux.New(), listed: cfg.Repos, seen: map[string]bool{}, apps: map[string]*App{}}
+	if root, err := git.RepoRoot(dir); err == nil {
+		a, err := Load(root)
+		if err != nil {
+			return nil, err
+		}
+		w.seen[root], w.apps[root] = true, a
+	}
+	return w, nil
+}
+
+// RootOf is the root of the repo containing dir, or "".
+func (w *Workspace) RootOf(dir string) string {
+	root, _ := git.RepoRoot(dir)
+	return root
+}
+
+// roots finds repositories from running sessions, worktrees in the data
+// directory, the global config, and those opened through `multitask home`.
+func (w *Workspace) roots(sessions []tmux.Session) []string {
+	for _, s := range sessions {
+		if s.Repo != "" {
+			w.seen[git.Canon(s.Repo)] = true
+		}
+	}
+	worktrees := filepath.Join(config.DataDir(), "worktrees")
+	dirs, _ := os.ReadDir(worktrees)
+	for _, d := range dirs {
+		if root, err := git.RepoRoot(filepath.Join(worktrees, d.Name())); err == nil {
+			w.seen[root] = true
+		}
+	}
+	for _, root := range w.Tmux.HomeRepos(HomeSession) {
+		w.seen[git.Canon(root)] = true
+	}
+
+	var roots []string
+	for root := range w.seen {
+		if _, err := os.Stat(root); err == nil {
+			roots = append(roots, root)
+		}
+	}
+	// A listed path that isn't a repo is kept so its error gets shown.
+	for _, path := range w.listed {
+		root, err := git.RepoRoot(path)
+		if err != nil {
+			root = git.Canon(path)
+		}
+		if !slices.Contains(roots, root) {
+			roots = append(roots, root)
+		}
+	}
+	return roots
+}
+
+func (w *Workspace) app(root string) (*App, error) {
+	if a, ok := w.apps[root]; ok {
+		return a, nil
+	}
+	a, err := Load(root)
+	if err != nil {
+		return nil, err
+	}
+	a.Tmux = w.Tmux
+	w.apps[root] = a
+	return a, nil
+}
+
+// Rows lists every repo's worktrees, grouped by repo. A repo with nothing to
+// show, or that fails to load, gets a placeholder row so it can be selected.
+func (w *Workspace) Rows(tree bool) ([]TreeRow, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	sessions, err := w.Tmux.ManagedSessions()
+	if err != nil {
+		return nil, err
+	}
+	roots := w.roots(sessions)
+	labels := repoLabels(roots)
+	sort.Slice(roots, func(i, j int) bool { return labels[roots[i]] < labels[roots[j]] })
+
+	var rows []TreeRow
+	for _, root := range roots {
+		repoRows, a, err := w.repoRows(root, sessions, tree)
+		if err != nil {
+			a = &App{Root: root, Name: filepath.Base(root), Tmux: w.Tmux}
+			repoRows = []TreeRow{{Entry: Entry{Path: root}, Empty: true, Err: err.Error()}}
+		} else if len(repoRows) == 0 {
+			repoRows = []TreeRow{{Entry: Entry{Path: root}, Empty: true}}
+		}
+		for i := range repoRows {
+			repoRows[i].Repo = a
+		}
+		repoRows[0].Heading = labels[root]
+		rows = append(rows, repoRows...)
+	}
+	return rows, nil
+}
+
+func (w *Workspace) repoRows(root string, sessions []tmux.Session, tree bool) ([]TreeRow, *App, error) {
+	a, err := w.app(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := a.entries(sessions)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tree {
+		return a.Tree(entries), a, nil
+	}
+	rows := make([]TreeRow, len(entries))
+	for i, e := range entries {
+		rows[i].Entry = e
+	}
+	return rows, a, nil
+}
+
+// repoLabels names each repo by its folder, adding the parent folder where
+// that is ambiguous.
+func repoLabels(roots []string) map[string]string {
+	count := map[string]int{}
+	for _, r := range roots {
+		count[filepath.Base(r)]++
+	}
+	labels := map[string]string{}
+	for _, r := range roots {
+		labels[r] = filepath.Base(r)
+		if count[labels[r]] > 1 {
+			labels[r] = filepath.Join(filepath.Base(filepath.Dir(r)), labels[r])
+		}
+	}
+	return labels
+}

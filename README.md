@@ -39,6 +39,8 @@ cd ~/code/myrepo
 multitask home        # opens the TUI in its own tmux session
 ```
 
+One TUI covers all your repos; the repo you run it from is included.
+
 In the TUI, press `n`, type a branch name and press `enter`: multitask creates the worktree
 and a session with Claude Code running in it. Give the agent a task with `enter` (attach),
 then come back with `prefix + h`. When an agent finishes or needs input, it moves to the
@@ -48,7 +50,7 @@ top of the list with ✓ or ●.
 
 ```sh
 multitask                           # TUI (prints `ls` when piped)
-multitask home                      # keep the TUI running in its own tmux session
+multitask home                      # keep the TUI running in its own tmux session (one for all repos)
 multitask new feat/login            # worktree + session (agent window, shell window), then attach
 multitask new fix/bug -a codex -d   # pick an agent, stay detached
 multitask new spike --no-agent      # shell only
@@ -64,12 +66,21 @@ multitask status                    # "1 needs input · 2 done" across all repos
 multitask config                    # show effective config
 ```
 
+Apart from `status`, `home` and the TUI, commands act on the repo you're in.
+
 Sessions are named `<repo>/<branch>`. Worktrees go in
 `~/.local/share/multitask/worktrees/<repo>.<branch>` by default (see `worktree_dir`).
+If another repo with the same folder name already has that name, the parent folder is added
+(`<parent>-<repo>`).
 
 ## TUI
 
-The list shows each agent's state, most urgent first:
+The TUI groups worktrees by repo. It shows the repo you start it from, repos with a running
+multitask session or a worktree in `~/.local/share/multitask/worktrees/`, repos you've run
+`multitask home` in since the home session started, and any in the `repos` setting. `n` and
+`b` create in the selected row's repo.
+
+Within each repo, the list shows each agent's state, most urgent first:
 
 | | State | Meaning |
 |---|---|---|
@@ -98,8 +109,8 @@ the patch. `u` switches to only uncommitted changes. Scroll with `J/K`, `ctrl+d/
 `pgup/pgdn`, or press `enter` to open it full screen in git's pager (`a` attaches from
 the diff preview). `multitask diff` shows the same from any shell.
 
-Inside tmux, `enter` switches client; get back with `prefix + h` (from any session of the
-repo, starting home if needed) or `prefix + L`. multitask binds `home_key` on the tmux server
+Inside tmux, `enter` switches client; get back with `prefix + h` (from any session,
+starting home if needed) or `prefix + L`. multitask binds `home_key` on the tmux server
 each time it runs, so no tmux.conf changes are needed.
 
 ## Config
@@ -111,7 +122,8 @@ worktree_dir  = "{data}/worktrees/{repo}.{branch}"  # {data} = ~/.local/share/mu
 default_agent = "claude"                        # or "none"
 base_branch   = ""                              # empty = current HEAD
 setup         = ["cp $MT_REPO_ROOT/.env .env", "npm ci"]
-home_key      = "h"                             # prefix + h jumps to home; "none" to disable
+home_key      = "h"                             # prefix + h jumps to home; "none" to disable (global only)
+repos         = ["~/code/myrepo"]               # always show these in the TUI (global only)
 quiet_seconds = -1                              # silence before a hook-less agent is "maybe waiting"; -1 = never
 detect_questions = true                         # a turn ending in a question shows as "asked", not "done"
 

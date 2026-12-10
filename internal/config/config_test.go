@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -91,5 +92,29 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 	os.WriteFile(filepath.Join(repo, RepoFileName), []byte(`worktree_drr = "x"`), 0o644)
 	if _, err := Load(repo); err == nil {
 		t.Fatal("expected error for typo'd key")
+	}
+}
+
+func TestReposIsGlobalOnly(t *testing.T) {
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	if err := os.MkdirAll(filepath.Dir(GlobalPath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		GlobalPath():                      `repos = ["~/code/a", "/b"]`,
+		filepath.Join(repo, RepoFileName): `repos = ["/c"]`,
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := Load(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(home, "code/a"), "/b"}; !slices.Equal(cfg.Repos, want) {
+		t.Errorf("Repos = %q, want %q", cfg.Repos, want)
 	}
 }

@@ -19,8 +19,11 @@ type Config struct {
 	DefaultAgent string   `toml:"default_agent"`
 	BaseBranch   string   `toml:"base_branch"`
 	Setup        []string `toml:"setup"`
-	// HomeKey is bound in tmux's prefix table to jump to the repo's home
-	// session; "none" or "" leaves tmux's bindings alone.
+	// Repos are shown in the TUI even with no worktrees or sessions. Global
+	// config only, as is HomeKey.
+	Repos []string `toml:"repos"`
+	// HomeKey is bound in tmux's prefix table to jump to the home session;
+	// "none" or "" leaves tmux's bindings alone.
 	HomeKey string `toml:"home_key"`
 	// QuietSeconds is how long an agent without hooks must produce no output
 	// before it is considered maybe waiting for input. Negative disables it.
@@ -79,19 +82,36 @@ func GlobalPath() string {
 // An empty repoRoot loads only the global config.
 func Load(repoRoot string) (Config, error) {
 	cfg := Default()
-	paths := []string{GlobalPath()}
-	if repoRoot != "" {
-		paths = append(paths, filepath.Join(repoRoot, RepoFileName))
-	}
-	for _, path := range paths {
-		if path == "" {
-			continue
-		}
+	if path := GlobalPath(); path != "" {
 		if err := mergeFile(&cfg, path); err != nil {
 			return cfg, err
 		}
 	}
-	return cfg, nil
+	for i, repo := range cfg.Repos {
+		p, err := expandHome(repo)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.Repos[i] = p
+	}
+	if repoRoot == "" {
+		return cfg, nil
+	}
+	repos := cfg.Repos
+	err := mergeFile(&cfg, filepath.Join(repoRoot, RepoFileName))
+	cfg.Repos = repos
+	return cfg, err
+}
+
+func expandHome(p string) (string, error) {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, p[1:]), nil
 }
 
 func mergeFile(cfg *Config, path string) error {
@@ -124,6 +144,9 @@ func mergeFile(cfg *Config, path string) error {
 	}
 	if md.IsDefined("home_key") {
 		cfg.HomeKey = file.HomeKey
+	}
+	if md.IsDefined("repos") {
+		cfg.Repos = file.Repos
 	}
 	if md.IsDefined("setup") {
 		cfg.Setup = file.Setup
@@ -159,12 +182,9 @@ func (c Config) AgentCommand(name string) string {
 
 func (c Config) WorktreePath(repoRoot, repoName, branch string) (string, error) {
 	p := strings.NewReplacer("{data}", DataDir(), "{repo}", repoName, "{branch}", Slug(branch)).Replace(c.WorktreeDir)
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		p = filepath.Join(home, p[1:])
+	p, err := expandHome(p)
+	if err != nil {
+		return "", err
 	}
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(repoRoot, p)

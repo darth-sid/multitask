@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +25,7 @@ const (
 	OptState     = "@mt_state"
 	OptStateAt   = "@mt_state_at"
 	OptRole      = "@mt_role"
+	OptHomeRepos = "@mt_repos"
 )
 
 type Client struct {
@@ -328,4 +330,21 @@ func (c *Client) NewCommandSession(name, dir string, command ...string) error {
 func (c *Client) SetSessionOption(name, key, value string) error {
 	_, err := c.run("set-option", "-t", exactPane(name), key, value)
 	return err
+}
+
+// HomeRepos lists the repos recorded on the home session.
+func (c *Client) HomeRepos(session string) []string {
+	out, err := c.run("show-options", "-q", "-v", "-t", exactPane(session), OptHomeRepos)
+	if err != nil {
+		return nil
+	}
+	return filepath.SplitList(out)
+}
+
+func (c *Client) AddHomeRepo(session, repo string) error {
+	repos := c.HomeRepos(session)
+	if slices.Contains(repos, repo) {
+		return nil
+	}
+	return c.SetSessionOption(session, OptHomeRepos, strings.Join(append(repos, repo), string(filepath.ListSeparator)))
 }

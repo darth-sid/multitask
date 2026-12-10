@@ -41,7 +41,7 @@ func press(t *testing.T, m model, names ...string) model {
 // newTestModel has two worktrees without sessions, so no command it returns
 // touches tmux.
 func newTestModel() model {
-	m := newModel(&app.App{Name: "repo"})
+	m := newModel(&app.Workspace{})
 	m.width, m.height = 120, 20
 	m.rows = []app.TreeRow{
 		{Entry: app.Entry{Branch: "feat", Path: "/wt/feat", HasWorktree: true}},

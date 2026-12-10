@@ -18,6 +18,14 @@ type TreeRow struct {
 	// Ahead and Behind count commits relative to Parent, when HasCounts.
 	Ahead, Behind int
 	HasCounts     bool
+
+	// Set only on rows from a Workspace. Heading names the repo on its first
+	// row; Empty marks a placeholder for a repo with no worktrees, and Err
+	// says why one couldn't be listed.
+	Repo    *App
+	Heading string
+	Empty   bool
+	Err     string
 }
 
 const ungrouped = "(no branch)"

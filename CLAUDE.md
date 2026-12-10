@@ -27,13 +27,15 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 - `cmd/multitask/main.go`: cobra commands, shell completions, `bindHomeKey`.
 - `internal/app`: core logic. `app.go` joins worktrees with sessions (`List`, `Create`,
   `Remove`); `state.go` resolves agent state and writes the Claude hooks file; `tree.go`
-  builds the branch tree and resolves a branch's parent; `diff.go` diffs a worktree against
-  its parent's merge-base or HEAD.
+  builds the branch tree and resolves a branch's parent; `workspace.go` finds the repos the
+  TUI shows; `diff.go` diffs a worktree against its parent's merge-base or HEAD.
 - `internal/tmux`: all tmux calls.
 - `internal/git`: all git calls.
 - `internal/config`: TOML config, layered defaults → `~/.config/multitask/config.toml` →
   repo `.multitask.toml`. Unknown keys are errors.
 - `internal/tui`: Bubble Tea v2 TUI.
+- The TUI covers all repos (one `App` each, rows tagged with theirs); other commands act on
+  the current repo.
 - State: tmux user options (`@mt_*` on sessions, windows, panes) and git config
   (`branch.<name>.multitask-base`). The Claude hooks file is
   `~/.local/state/multitask/claude-settings.json`; worktrees default to
@@ -55,8 +57,8 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 ## Workflow & gotchas
 
 - End-to-end checks: never touch the user's tmux server. Set `MULTITASK_TMUX_SOCKET=<name>`
-  (uses `tmux -L <name>`) and point `XDG_STATE_HOME` and `XDG_DATA_HOME` at temp dirs;
-  work in a scratch repo, then `tmux -L <name> kill-server`.
+  (uses `tmux -L <name>`) and point `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_CONFIG_HOME`
+  at temp dirs; work in a scratch repo, then `tmux -L <name> kill-server`.
 - Drive the TUI in a detached session with `send-keys` and read it with `capture-pane -p`.
 - Simulate agent states with a fake `claude` script on PATH that reads `--settings` and
   runs the hook commands.
@@ -74,6 +76,7 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 
 ## Decisions
 
+- One TUI and one home session for all repos.
 - Plain tmux stays fully usable; the TUI is an optional layer — the tool should fit an
   existing tmux workflow rather than replace it.
 - No database or state files — state in tmux options and git config disappears with the
