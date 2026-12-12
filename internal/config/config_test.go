@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -95,26 +96,45 @@ func TestLoadRejectsUnknownKeys(t *testing.T) {
 	}
 }
 
-func TestReposIsGlobalOnly(t *testing.T) {
+func TestGlobalOnlyKeys(t *testing.T) {
 	home, repo := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	if err := os.MkdirAll(filepath.Dir(GlobalPath()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for path, content := range map[string]string{
-		GlobalPath():                      `repos = ["~/code/a", "/b"]`,
-		filepath.Join(repo, RepoFileName): `repos = ["/c"]`,
-	} {
+	write := func(path, content string) {
+		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
+	repoFile := filepath.Join(repo, RepoFileName)
+
+	write(GlobalPath(), `repos = ["~/code/a", "/b"]`)
 	cfg, err := Load(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{filepath.Join(home, "code/a"), "/b"}; !slices.Equal(cfg.Repos, want) {
 		t.Errorf("Repos = %q, want %q", cfg.Repos, want)
+	}
+
+	for _, key := range []string{`repos = ["/c"]`, `home_key = "x"`} {
+		write(repoFile, key)
+		if _, err := Load(repo); err == nil || !strings.Contains(err.Error(), "only allowed in") {
+			t.Errorf("%s in a repo config: err = %v, want a global-only error", key, err)
+		}
+	}
+
+	write(repoFile, `base_branch = "develop"`)
+	write(GlobalPath(), `home_key = "x"`)
+	if cfg, err = Load(repo); err != nil || cfg.HomeKey != "x" || cfg.BaseBranch != "develop" {
+		t.Errorf("global home_key with a repo config: %+v, %v", cfg, err)
+	}
+
+	write(GlobalPath(), `repos = ["code/relative"]`)
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Errorf("relative repos entry: err = %v, want an absolute-path error", err)
 	}
 }

@@ -32,7 +32,8 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 - `internal/tmux`: all tmux calls.
 - `internal/git`: all git calls.
 - `internal/config`: TOML config, layered defaults → `~/.config/multitask/config.toml` →
-  repo `.multitask.toml`. Unknown keys are errors.
+  repo `.multitask.toml`. Unknown keys are errors, as are `repos` and `home_key` in a repo
+  file (global only).
 - `internal/tui`: Bubble Tea v2 TUI.
 - The TUI covers all repos (one `App` each, rows tagged with theirs); other commands act on
   the current repo.

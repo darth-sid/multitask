@@ -19,8 +19,8 @@ type Config struct {
 	DefaultAgent string   `toml:"default_agent"`
 	BaseBranch   string   `toml:"base_branch"`
 	Setup        []string `toml:"setup"`
-	// Repos are shown in the TUI even with no worktrees or sessions. Global
-	// config only, as is HomeKey.
+	// Repos are shown in the TUI even with no worktrees or sessions. Repos and
+	// HomeKey are global config only.
 	Repos []string `toml:"repos"`
 	// HomeKey is bound in tmux's prefix table to jump to the home session;
 	// "none" or "" leaves tmux's bindings alone.
@@ -83,24 +83,24 @@ func GlobalPath() string {
 func Load(repoRoot string) (Config, error) {
 	cfg := Default()
 	if path := GlobalPath(); path != "" {
-		if err := mergeFile(&cfg, path); err != nil {
+		if err := mergeFile(&cfg, path, false); err != nil {
 			return cfg, err
 		}
-	}
-	for i, repo := range cfg.Repos {
-		p, err := expandHome(repo)
-		if err != nil {
-			return cfg, err
+		for i, repo := range cfg.Repos {
+			p, err := expandHome(repo)
+			if err != nil {
+				return cfg, err
+			}
+			if !filepath.IsAbs(p) {
+				return cfg, fmt.Errorf("config %s: repos entry %q must be an absolute path or start with ~", path, repo)
+			}
+			cfg.Repos[i] = p
 		}
-		cfg.Repos[i] = p
 	}
 	if repoRoot == "" {
 		return cfg, nil
 	}
-	repos := cfg.Repos
-	err := mergeFile(&cfg, filepath.Join(repoRoot, RepoFileName))
-	cfg.Repos = repos
-	return cfg, err
+	return cfg, mergeFile(&cfg, filepath.Join(repoRoot, RepoFileName), true)
 }
 
 func expandHome(p string) (string, error) {
@@ -114,7 +114,10 @@ func expandHome(p string) (string, error) {
 	return filepath.Join(home, p[1:]), nil
 }
 
-func mergeFile(cfg *Config, path string) error {
+// globalOnly keys describe the whole tool rather than one repo.
+var globalOnly = []string{"repos", "home_key"}
+
+func mergeFile(cfg *Config, path string, repoLevel bool) error {
 	var file Config
 	md, err := toml.DecodeFile(path, &file)
 	if os.IsNotExist(err) {
@@ -125,6 +128,14 @@ func mergeFile(cfg *Config, path string) error {
 	}
 	if undecoded := md.Undecoded(); len(undecoded) > 0 {
 		return fmt.Errorf("config %s: unknown key %q", path, undecoded[0].String())
+	}
+
+	if repoLevel {
+		for _, key := range globalOnly {
+			if md.IsDefined(key) {
+				return fmt.Errorf("config %s: %q is only allowed in %s", path, key, GlobalPath())
+			}
+		}
 	}
 
 	if md.IsDefined("worktree_dir") {

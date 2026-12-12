@@ -429,8 +429,15 @@ func removeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := app.CheckRemove(e, opts); err != nil {
+				return err
+			}
+			verb := "removing"
+			if e.IsRoot {
+				verb = "stopping"
+			}
 			// Printed before Remove: if we're inside the target session, Remove kills us.
-			fmt.Fprintf(cmd.OutOrStdout(), "removing %s\n", e.Session)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", verb, e.Session)
 			return a.Remove(e, opts)
 		},
 		ValidArgsFunction: completeEntries,

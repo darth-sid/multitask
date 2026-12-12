@@ -248,6 +248,7 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 		}
 	}
 	path = git.Canon(path)
+	e.Path = path
 
 	a.runSetup(path, opts.Branch, opts.Output)
 
@@ -318,6 +319,22 @@ func (a *App) StartSession(e *Entry, agent string) error {
 	return nil
 }
 
+var (
+	ErrKeepRootBranch = errors.New("won't delete the branch checked out in the source folder")
+	ErrNoRootSession  = errors.New("the source folder has no session to stop")
+)
+
+// CheckRemove reports why e can't be removed with opts before anything is done.
+func CheckRemove(e Entry, opts RemoveOpts) error {
+	switch {
+	case e.IsRoot && opts.DeleteBranch:
+		return ErrKeepRootBranch
+	case e.IsRoot && !e.HasSession:
+		return ErrNoRootSession
+	}
+	return nil
+}
+
 type RemoveOpts struct {
 	Force        bool
 	DeleteBranch bool
@@ -326,14 +343,11 @@ type RemoveOpts struct {
 // Remove tears down the worktree before the session, because the caller is
 // often running inside the session being removed and would be killed with it.
 func (a *App) Remove(e Entry, opts RemoveOpts) error {
+	if err := CheckRemove(e, opts); err != nil {
+		return err
+	}
 	if e.IsRoot {
 		// The source folder and its branch are never removed, only the session.
-		if opts.DeleteBranch {
-			return errors.New("won't delete the branch checked out in the source folder")
-		}
-		if !e.HasSession {
-			return errors.New("the source folder has no session to stop")
-		}
 		return a.Tmux.KillSession(e.Session)
 	}
 	if e.HasWorktree {

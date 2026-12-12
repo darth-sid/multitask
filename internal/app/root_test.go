@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -97,5 +98,49 @@ func TestRemoveNeverTouchesSourceFolder(t *testing.T) {
 	}
 	if err := a.Remove(e, RemoveOpts{Force: true}); err == nil {
 		t.Error("with no session there is nothing to stop")
+	}
+}
+
+func TestCheckRemove(t *testing.T) {
+	root := Entry{IsRoot: true, HasSession: true}
+	for _, c := range []struct {
+		e    Entry
+		opts RemoveOpts
+		want error
+	}{
+		{root, RemoveOpts{DeleteBranch: true}, ErrKeepRootBranch},
+		{Entry{IsRoot: true}, RemoveOpts{}, ErrNoRootSession},
+		{root, RemoveOpts{Force: true}, nil},
+		{Entry{Branch: "feat"}, RemoveOpts{DeleteBranch: true}, nil},
+	} {
+		if got := CheckRemove(c.e, c.opts); got != c.want {
+			t.Errorf("CheckRemove(%+v, %+v) = %v, want %v", c.e, c.opts, got, c.want)
+		}
+	}
+}
+
+func TestCreateReturnsCanonicalPath(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	const socket = "mt-test-create"
+	t.Setenv("MULTITASK_TMUX_SOCKET", socket)
+	t.Cleanup(func() { exec.Command("tmux", "-L", socket, "kill-server").Run() })
+
+	tmp := t.TempDir() // a symlinked path on macOS (/var -> /private/var)
+	root := git.Canon(tmp)
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	cfg := config.Default()
+	cfg.WorktreeDir = filepath.Join(tmp, "wt", "{branch}")
+	cfg.DefaultAgent = config.AgentNone
+
+	a := &App{Root: root, Name: "repo", Config: cfg, Tmux: tmux.New()}
+	e, err := a.Create(CreateOpts{Branch: "feat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := git.Canon(filepath.Join(tmp, "wt", "feat")); e.Path != want {
+		t.Errorf("Path = %q, want %q", e.Path, want)
 	}
 }
