@@ -82,8 +82,7 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
   session, starting it if needed; `--inline` (what the session itself runs) is the odd path.
   It refuses to run outside a repo — each run is what registers a repo with no worktrees or
   sessions. A bare `multitask` typed inside the home session runs inline, so sessions started
-  by older builds, which re-exec with bare args, don't loop. `home` stays as a hidden alias:
-  tmux servers keep the `home_key` binding of the build that bound it.
+  by older builds, which re-exec with bare args, don't loop.
 - Plain tmux stays fully usable; the TUI is an optional layer — the tool should fit an
   existing tmux workflow rather than replace it.
 - No database or state files — state in tmux options and git config disappears with the

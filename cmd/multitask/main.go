@@ -50,7 +50,10 @@ func rootCmd() *cobra.Command {
 		RunE:         runRoot,
 	}
 	root.Flags().Bool(strings.TrimPrefix(inlineFlag, "--"), false, "run the TUI in this terminal instead of the home tmux session")
-	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), diffCmd(), homeCmd(), notifyCmd(), statusCmd(), configCmd())
+	// Set by the home_key binding, which runs outside any pane and has no terminal.
+	root.Flags().String("client", "", "tmux client to switch to the home session")
+	root.Flags().MarkHidden("client")
+	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), diffCmd(), notifyCmd(), statusCmd(), configCmd())
 	return root
 }
 
@@ -60,6 +63,9 @@ const inlineFlag = "--inline"
 // back to `ls` when piped. The TUI runs in this terminal only when asked, or
 // when this terminal is the home session.
 func runRoot(cmd *cobra.Command, args []string) error {
+	if client, _ := cmd.Flags().GetString("client"); client != "" {
+		return runHome(client)
+	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return runList(cmd, args)
 	}
@@ -94,7 +100,7 @@ func bindHomeKey(t *tmux.Client) {
 	if err != nil {
 		return
 	}
-	shellCmd := fmt.Sprintf("cd #{q:pane_current_path} && %s home --client #{q:client_name}", app.ShellQuote(exe))
+	shellCmd := fmt.Sprintf("cd #{q:pane_current_path} && %s --client #{q:client_name}", app.ShellQuote(exe))
 	if err := t.BindPrefixKey(key, shellCmd); err != nil {
 		fmt.Fprintln(os.Stderr, "warning: home_key:", err)
 	}
@@ -182,21 +188,6 @@ func statusCmd() *cobra.Command {
 			return nil
 		},
 	}
-}
-
-// homeCmd is kept for the key binding, which tmux servers started by older
-// builds still run; bare `multitask` does the same.
-func homeCmd() *cobra.Command {
-	var client string
-	cmd := &cobra.Command{
-		Use:    "home",
-		Hidden: true,
-		Args:   cobra.NoArgs,
-		RunE:   func(*cobra.Command, []string) error { return runHome(client) },
-	}
-	// Set by the home_key binding, which runs outside any pane.
-	cmd.Flags().StringVar(&client, "client", "", "tmux client to switch")
-	return cmd
 }
 
 // runHome attaches to the session that keeps the TUI running, starting it if

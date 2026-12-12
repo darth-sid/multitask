@@ -51,7 +51,7 @@ func NewWorkspace(dir string) (*Workspace, error) {
 }
 
 // roots finds repositories from running sessions, worktrees in the data
-// directory, the global config, and those opened through `multitask home`.
+// directory, the global config, and those opened through `multitask`.
 func (w *Workspace) roots(sessions []tmux.Session) []string {
 	for _, s := range sessions {
 		if s.Repo != "" {

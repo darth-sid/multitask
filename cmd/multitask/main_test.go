@@ -48,8 +48,7 @@ func TestRootEntryPoints(t *testing.T) {
 	if root.Flags().Lookup("inline") == nil {
 		t.Error("the TUI should be runnable in this terminal with --inline")
 	}
-	home, _, err := root.Find([]string{"home"})
-	if err != nil || !home.Hidden {
-		t.Errorf("home should stay as a hidden alias for existing key bindings: %v, hidden=%v", err, home != nil && home.Hidden)
+	if f := root.Flags().Lookup("client"); f == nil || !f.Hidden {
+		t.Error("the key binding switches clients through a hidden --client flag")
 	}
 }
