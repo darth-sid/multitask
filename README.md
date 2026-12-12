@@ -39,7 +39,8 @@ cd ~/code/myrepo
 multitask             # opens the TUI, in its own tmux session
 ```
 
-One TUI covers all your repos. `multitask` must be run inside a repo, which is added to it.
+One TUI covers all your repos. Run `multitask` inside a repo to add it; outside
+one, it works only while a worktree or source folder session is running.
 
 In the TUI, press `n`, type a branch name and press `enter`: multitask creates the worktree
 and a session with Claude Code running in it. Give the agent a task with `enter` (attach),

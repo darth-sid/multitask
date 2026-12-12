@@ -197,11 +197,11 @@ func runHome(client string) error {
 	if err != nil {
 		return err
 	}
-	root, err := git.RepoRoot(cwd)
+	t := tmux.New()
+	root, err := app.StartRoot(t, cwd)
 	if err != nil {
 		return err
 	}
-	t := tmux.New()
 	if !t.HasSession(app.HomeSession) {
 		exe, err := os.Executable()
 		if err != nil {

@@ -58,7 +58,8 @@ func TestWorkspaceRows(t *testing.T) {
 	}
 }
 
-func TestNewWorkspaceRequiresRepo(t *testing.T) {
+func TestNewWorkspaceOutsideRepoWithoutSessions(t *testing.T) {
+	t.Setenv("MULTITASK_TMUX_SOCKET", "mt-test-no-server")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if _, err := NewWorkspace(t.TempDir()); err == nil {
 		t.Error("NewWorkspace outside a repo should fail")

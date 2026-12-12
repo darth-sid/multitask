@@ -30,9 +30,29 @@ type Workspace struct {
 	apps map[string]*App
 }
 
-// NewWorkspace starts from the repo containing dir, which it requires.
-func NewWorkspace(dir string) (*Workspace, error) {
+// StartRoot is the repo containing dir. Outside a repo it falls back to that of
+// a running session, and fails if there is none.
+func StartRoot(t *tmux.Client, dir string) (string, error) {
 	root, err := git.RepoRoot(dir)
+	if err == nil {
+		return root, nil
+	}
+	sessions, serr := t.ManagedSessions()
+	if serr != nil {
+		return "", serr
+	}
+	for _, s := range sessions {
+		if root, rerr := git.RepoRoot(s.Repo); rerr == nil {
+			return root, nil
+		}
+	}
+	return "", err
+}
+
+// NewWorkspace starts from StartRoot(dir).
+func NewWorkspace(dir string) (*Workspace, error) {
+	t := tmux.New()
+	root, err := StartRoot(t, dir)
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +65,7 @@ func NewWorkspace(dir string) (*Workspace, error) {
 		return nil, err
 	}
 	return &Workspace{
-		Tmux: tmux.New(), Start: root, listed: cfg.Repos,
+		Tmux: t, Start: root, listed: cfg.Repos,
 		seen: map[string]bool{root: true}, apps: map[string]*App{root: a},
 	}, nil
 }
