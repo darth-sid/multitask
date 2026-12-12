@@ -164,6 +164,26 @@ func TestRenderDiff(t *testing.T) {
 	}
 }
 
+func TestSourceFolderRow(t *testing.T) {
+	m := press(t, newTestModel(), "tab", "tab")
+	m.rows[0].IsRoot = true
+	e := m.rows[0].Entry
+	if got := rowName(m.rows[0]); got != "⌂ feat" {
+		t.Errorf("rowName = %q", got)
+	}
+	// A trunk has no parent to diff against, so the view falls back to uncommitted changes.
+	if _, err := m.diffParent(m.rows[0], nil, true, false); err != nil {
+		t.Errorf("source folder diff: %v", err)
+	}
+	if _, err := m.diffParent(m.rows[1], nil, true, false); err == nil {
+		t.Error("a worktree with no parent should still be an error")
+	}
+	next, _ := m.Update(diffMsg{path: "/wt/feat", lines: []string{"+added"}})
+	if got := ansi.Strip(next.(model).renderDiff(e, 80, 10)); !strings.Contains(got, "uncommitted · no parent branch") {
+		t.Errorf("header lacks the no-parent note:\n%s", got)
+	}
+}
+
 func TestFitBlock(t *testing.T) {
 	lines := []string{
 		"\x1b[31mred text that is far too long for the box\x1b[0m",

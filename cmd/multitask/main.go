@@ -294,10 +294,6 @@ func runList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	if len(entries) == 0 {
-		fmt.Fprintln(out, "no worktrees yet — create one with: multitask new <branch>")
-		return nil
-	}
 	tree, _ := cmd.Flags().GetBool("tree")
 	rows := make([]app.TreeRow, len(entries))
 	for i, e := range entries {
@@ -331,7 +327,7 @@ func runList(cmd *cobra.Command, _ []string) error {
 		if state == "" {
 			state = "-"
 		}
-		cells := []string{r.Prefix + e.Branch, sessionStatus(e), agent, state, changes}
+		cells := []string{r.Prefix + e.Branch + rootMark(e), sessionStatus(e), agent, state, changes}
 		if tree {
 			cells = append(cells, commitCounts(r))
 		}
@@ -343,7 +339,17 @@ func runList(cmd *cobra.Command, _ []string) error {
 	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
 		fmt.Fprintln(out, strings.TrimRight(line, " "))
 	}
+	if len(entries) == 1 && entries[0].IsRoot {
+		fmt.Fprintln(out, "\nno worktrees yet — create one with: multitask new <branch>")
+	}
 	return nil
+}
+
+func rootMark(e app.Entry) string {
+	if e.IsRoot {
+		return " (source)"
+	}
+	return ""
 }
 
 func commitCounts(r app.TreeRow) string {
@@ -467,7 +473,8 @@ func diffCmd() *cobra.Command {
 			}
 			parent := ""
 			if !uncommitted {
-				if parent = a.Parent(entries, e.Branch); parent == "" {
+				// A trunk has nothing to compare against, so it shows its uncommitted changes.
+				if parent = a.Parent(entries, e.Branch); parent == "" && !e.IsRoot {
 					return fmt.Errorf("%s has no parent branch to diff against; use -u for uncommitted changes", e.Branch)
 				}
 			}
@@ -500,10 +507,17 @@ func diffTarget(a *app.App, entries []app.Entry, args []string) (app.Entry, erro
 		return app.Entry{}, err
 	}
 	cwd = git.Canon(cwd)
+	// The source folder can contain worktrees, so the deepest match wins.
+	var found app.Entry
 	for _, e := range entries {
 		if cwd == e.Path || strings.HasPrefix(cwd, e.Path+string(filepath.Separator)) {
-			return e, nil
+			if found.Path == "" || len(e.Path) > len(found.Path) {
+				found = e
+			}
 		}
+	}
+	if found.Path != "" {
+		return found, nil
 	}
 	return app.Entry{}, errors.New("not inside a multitask worktree; name one: multitask diff <name>")
 }

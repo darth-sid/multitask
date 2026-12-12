@@ -55,7 +55,7 @@ multitask new feat/login            # worktree + session (agent window, shell wi
 multitask new fix/bug -a codex -d   # pick an agent, stay detached
 multitask new spike --no-agent      # shell only
 multitask new feat/login-ui -b .    # branch off the branch you're in (e.g. from its shell window)
-multitask ls                        # worktrees and session status
+multitask ls                        # source folder, worktrees and session status
 multitask ls --tree                 # nested by the branch each was cut from
 multitask attach feat/login         # attach, recreating the session if it's gone
 multitask rm feat/login -D          # remove worktree, kill session, delete branch
@@ -94,6 +94,11 @@ Within each repo, the list shows each agent's state, most urgent first:
 `*` marks uncommitted changes. The right side live-previews the agent or shell window, or
 the branch's diff.
 
+Each repo's source folder is pinned at the top with ⌂, so you can work in it, on whatever
+branch it has checked out, like in any worktree. Switch branches there as usual: its session
+stays. It's one checkout, so switching branches also changes the files under an agent running
+in it. `d` only stops its session, never touching the folder or branch.
+
 `enter` attach (starts stopped sessions; in the diff preview, opens the pager) · `a` attach · `j/k` move · `tab` agent/shell/diff preview ·
 `t` tree/list · `n` new (`branch [agent]`) · `b` new branch off the selected one · `d` remove · `q` quit
 
@@ -101,11 +106,12 @@ the branch's diff.
 commits ahead (↑) and behind (↓) it. ↓ means the parent moved on: time to rebase.
 Siblings stay sorted by urgency. `multitask new` records the base in git config
 (`branch.<name>.multitask-base`); for other branches the parent is the nearest open
-branch in its history, else `base_branch`.
+branch (or `main`/`master`) in its history, else `base_branch`, else the repo's default
+branch. `main` and `master` have no parent.
 
 The diff preview shows everything the branch changed since it left its parent (the branch
 it sits under in the tree), uncommitted and untracked files included: a file summary, then
-the patch. `u` switches to only uncommitted changes. Scroll with `J/K`, `ctrl+d/u` or
+the patch. A branch with no parent, like `main`, shows only its uncommitted changes. `u` switches to only uncommitted changes. Scroll with `J/K`, `ctrl+d/u` or
 `pgup/pgdn`, or press `enter` to open it full screen in git's pager (`a` attaches from
 the diff preview). `multitask diff` shows the same from any shell.
 

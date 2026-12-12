@@ -70,7 +70,8 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 - The Homebrew formula relies on these; keep them working or update the formula:
   - `go build ./cmd/multitask` with `-X main.version=<version>`; `--version` prints it.
   - `multitask completion bash|zsh|fish` works outside a repo.
-  - `multitask ls` in a fresh `git init` repo with no tmux server prints "no worktrees yet".
+  - `multitask ls` in a fresh `git init` repo with no tmux server prints "no worktrees yet"
+    (below the source folder's row).
   - tmux is the only runtime dependency.
 - Never move or delete a released tag: the formula's sha256 pins its tarball.
 
@@ -103,6 +104,10 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
   folders clean, and `rm` leaves no empty folders.
 - Diffs show untracked files by marking them intent-to-add in a temp copy of the index
   (`GIT_INDEX_FILE`) — never touch the worktree's real index, the agent is using it.
-- Branch tree parents: a recorded base wins if it still resolves, else the nearest strict
-  ancestor among open branches and the base branch, excluding branches at the same tip —
-  a fresh branch would otherwise look like its base's parent.
+- Branch tree parents: `main`/`master` have none; else a recorded base wins if it still
+  resolves, else the nearest strict ancestor among open branches, the trunks and the base
+  branch (`base_branch`, else origin's HEAD, else `main`/`master`), excluding branches at
+  the same tip — a fresh branch would otherwise look like its base's parent.
+- The source folder is a pinned row with a session named `<repo>/@root` — the branch checked
+  out there changes, so the session name can't include it. `@` can't appear in a slug. It is
+  never removed, only its session stopped.

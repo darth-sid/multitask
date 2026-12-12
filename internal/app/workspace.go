@@ -102,8 +102,8 @@ func (w *Workspace) app(root string) (*App, error) {
 	return a, nil
 }
 
-// Rows lists every repo's worktrees, grouped by repo. A repo with nothing to
-// show, or that fails to load, gets a placeholder row so it can be selected.
+// Rows lists every repo's worktrees, grouped by repo. A repo that fails to
+// load gets a placeholder row so it can still be selected.
 func (w *Workspace) Rows(tree bool) ([]TreeRow, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -121,9 +121,7 @@ func (w *Workspace) Rows(tree bool) ([]TreeRow, error) {
 		repoRows, a, err := w.repoRows(root, sessions, tree)
 		if err != nil {
 			a = &App{Root: root, Name: filepath.Base(root), Tmux: w.Tmux}
-			repoRows = []TreeRow{{Entry: Entry{Path: root}, Empty: true, Err: err.Error()}}
-		} else if len(repoRows) == 0 {
-			repoRows = []TreeRow{{Entry: Entry{Path: root}, Empty: true}}
+			repoRows = []TreeRow{{Entry: Entry{Path: root}, Placeholder: true, Err: err.Error()}}
 		}
 		for i := range repoRows {
 			repoRows[i].Repo = a

@@ -1,0 +1,101 @@
+package app
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/darth-sid/multitask/internal/config"
+	"github.com/darth-sid/multitask/internal/git"
+	"github.com/darth-sid/multitask/internal/tmux"
+)
+
+func TestParentRules(t *testing.T) {
+	root := git.Canon(t.TempDir())
+	commit := func() { gitT(t, root, "commit", "-q", "--allow-empty", "-m", "c") }
+	gitT(t, root, "init", "-q", "-b", "main")
+	commit()
+	gitT(t, root, "branch", "old")
+	commit()
+	gitT(t, root, "checkout", "-q", "-b", "develop")
+	commit()
+	gitT(t, root, "checkout", "-q", "-b", "feat")
+	commit()
+	gitT(t, root, "checkout", "-q", "develop")
+
+	a := &App{Root: root}
+	// develop is checked out in the source folder; old is open elsewhere.
+	entries := []Entry{{Branch: "develop", IsRoot: true}, {Branch: "feat"}, {Branch: "old"}}
+	for branch, want := range map[string]string{
+		"main":    "", // trunks have no parent, even with an older branch open
+		"old":     "main",
+		"develop": "main", // main isn't open anywhere, but is still a candidate
+		"feat":    "develop",
+	} {
+		if got := a.Parent(entries, branch); got != want {
+			t.Errorf("Parent(%s) = %q, want %q", branch, got, want)
+		}
+	}
+
+	// A configured base branch is the default, and so has no fallback parent.
+	gitT(t, root, "branch", "release", "main")
+	a = &App{Root: root, Config: config.Config{BaseBranch: "release"}}
+	if got := a.Parent([]Entry{{Branch: "release"}}, "release"); got != "" {
+		t.Errorf("Parent(release) = %q, want none", got)
+	}
+}
+
+func TestTreeNestsUnderSourceFolder(t *testing.T) {
+	root := git.Canon(t.TempDir())
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	gitT(t, root, "branch", "feat")
+	gitT(t, root, "config", "branch.feat.multitask-base", "main")
+
+	a := &App{Root: root}
+	entries := []Entry{{Branch: "main", IsRoot: true}, {Branch: "feat"}, {Branch: "(detached)"}}
+	want := "└─ main\n   └─ feat\n[(no branch)] └─ (detached)"
+	if got := treeLines(a, entries); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestListPinsSourceFolder(t *testing.T) {
+	t.Setenv("MULTITASK_TMUX_SOCKET", "mt-test-no-server")
+	root := git.Canon(t.TempDir())
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	wt := filepath.Join(git.Canon(t.TempDir()), "a")
+	gitT(t, root, "worktree", "add", "-q", "-b", "a", wt)
+
+	a := &App{Root: root, Name: "repo", Tmux: tmux.New()}
+	entries, err := a.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || !entries[0].IsRoot || entries[0].Branch != "main" || entries[0].Path != root {
+		t.Fatalf("entries = %+v, want the source folder first", entries)
+	}
+	if entries[0].Session != "repo/@root" || entries[1].Session != "repo/a" {
+		t.Errorf("sessions = %q, %q", entries[0].Session, entries[1].Session)
+	}
+	if !entries[0].HasWorktree {
+		t.Error("the source folder should count as present")
+	}
+
+	// Switching branches changes the label, not the session.
+	gitT(t, root, "checkout", "-q", "-b", "other")
+	if entries, err = a.List(); err != nil || entries[0].Branch != "other" || entries[0].Session != "repo/@root" {
+		t.Errorf("after switching: %+v, %v", entries[0], err)
+	}
+}
+
+func TestRemoveNeverTouchesSourceFolder(t *testing.T) {
+	a := &App{}
+	e := Entry{Branch: "main", Path: "/repo", IsRoot: true, HasWorktree: true}
+	if err := a.Remove(e, RemoveOpts{DeleteBranch: true}); err == nil {
+		t.Error("deleting the source folder's branch should be refused")
+	}
+	if err := a.Remove(e, RemoveOpts{Force: true}); err == nil {
+		t.Error("with no session there is nothing to stop")
+	}
+}

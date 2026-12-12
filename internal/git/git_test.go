@@ -120,3 +120,24 @@ func TestAddWorktreeUsesExistingBranch(t *testing.T) {
 		t.Errorf("worktree is on %q, want existing", got)
 	}
 }
+
+func TestDefaultBranch(t *testing.T) {
+	root := newRepo(t)
+	if got := DefaultBranch(root); got != "main" {
+		t.Errorf("DefaultBranch = %q, want main", got)
+	}
+	gitT(t, root, "branch", "-m", "main", "trunk")
+	if got := DefaultBranch(root); got != "" {
+		t.Errorf("with no main or master: %q, want none", got)
+	}
+	gitT(t, root, "branch", "master")
+	if got := DefaultBranch(root); got != "master" {
+		t.Errorf("DefaultBranch = %q, want master", got)
+	}
+	// origin's HEAD wins over the conventional names.
+	gitT(t, root, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+	gitT(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+	if got := DefaultBranch(root); got != "trunk" {
+		t.Errorf("DefaultBranch = %q, want trunk", got)
+	}
+}

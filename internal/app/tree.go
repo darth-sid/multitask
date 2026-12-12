@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/darth-sid/multitask/internal/git"
@@ -20,15 +21,18 @@ type TreeRow struct {
 	HasCounts     bool
 
 	// Set only on rows from a Workspace. Heading names the repo on its first
-	// row; Empty marks a placeholder for a repo with no worktrees, and Err
-	// says why one couldn't be listed.
-	Repo    *App
-	Heading string
-	Empty   bool
-	Err     string
+	// row. A Placeholder stands in for a repo that couldn't be listed; Err
+	// says why.
+	Repo        *App
+	Heading     string
+	Placeholder bool
+	Err         string
 }
 
-const ungrouped = "(no branch)"
+const (
+	ungrouped = "(no branch)"
+	detached  = "(detached)"
+)
 
 // Tree arranges entries under the branches they were cut from. Siblings keep
 // the order of entries, so with List's ordering they stay sorted by urgency.
@@ -41,7 +45,7 @@ func (a *App) Tree(entries []Entry) []TreeRow {
 
 	byBranch := map[string]int{}
 	for i, r := range rows {
-		if _, dup := byBranch[r.Branch]; !dup && r.Parent != "" {
+		if _, dup := byBranch[r.Branch]; !dup && r.Branch != detached {
 			byBranch[r.Branch] = i
 		}
 	}
@@ -70,8 +74,9 @@ func (a *App) Tree(entries []Entry) []TreeRow {
 			children[p] = append(children[p], i)
 			continue
 		}
+		// A branch with no parent, like main, needs no heading.
 		g := r.Parent
-		if g == "" {
+		if g == "" && r.Branch == detached {
 			g = ungrouped
 		}
 		if _, seen := groupRoots[g]; !seen {
@@ -148,7 +153,9 @@ func (a *App) newParentFinder(rows []TreeRow) *parentFinder {
 		merged:   map[string]map[string]bool{},
 	}
 	if f.fallback == "" {
-		f.fallback = git.CurrentBranch(a.Root)
+		if f.fallback = git.DefaultBranch(a.Root); f.fallback == "" {
+			f.fallback = git.CurrentBranch(a.Root)
+		}
 	}
 
 	// Candidates are tried in a fixed order so ties between branches at the
@@ -156,9 +163,15 @@ func (a *App) newParentFinder(rows []TreeRow) *parentFinder {
 	if _, ok := f.tips[f.fallback]; ok {
 		f.candidates = append(f.candidates, f.fallback)
 	}
+	// The trunks are candidates even when no worktree has them checked out.
+	for _, t := range git.Trunks {
+		if _, ok := f.tips[t]; ok && t != f.fallback {
+			f.candidates = append(f.candidates, t)
+		}
+	}
 	var open []string
 	for _, r := range rows {
-		if _, ok := f.tips[r.Branch]; ok && r.Branch != f.fallback {
+		if _, ok := f.tips[r.Branch]; ok && !slices.Contains(f.candidates, r.Branch) {
 			open = append(open, r.Branch)
 		}
 	}
@@ -184,10 +197,10 @@ func (f *parentFinder) mergedInto(ref string) map[string]bool {
 // history.
 func (f *parentFinder) parent(branch string) string {
 	tip, ok := f.tips[branch]
-	if !ok {
+	if !ok || slices.Contains(git.Trunks, branch) {
 		return ""
 	}
-	if base := f.recorded[branch]; base != "" && git.RefExists(f.root, base) {
+	if base := f.recorded[branch]; base != "" && base != branch && git.RefExists(f.root, base) {
 		return base
 	}
 
@@ -211,6 +224,9 @@ func (f *parentFinder) parent(branch string) string {
 		if nearest {
 			return c
 		}
+	}
+	if branch == f.fallback {
+		return ""
 	}
 	return f.fallback
 }

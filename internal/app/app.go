@@ -43,15 +43,28 @@ type Entry struct {
 	Session     string
 	HasSession  bool
 	HasWorktree bool
-	Agent       string
-	State       State
-	Since       time.Time
-	Attached    bool
-	Dirty       bool
+	// IsRoot marks the repo's source folder, whatever branch it has checked out.
+	IsRoot   bool
+	Agent    string
+	State    State
+	Since    time.Time
+	Attached bool
+	Dirty    bool
 }
 
 func (a *App) SessionName(branch string) string {
 	return config.Slug(a.Name) + "/" + config.Slug(branch)
+}
+
+// rootSuffix can't collide with a branch's slug, which never contains '@'. The
+// source folder's session name leaves the branch out because it can change.
+const rootSuffix = "@root"
+
+func (a *App) defaultSession(e Entry) string {
+	if e.IsRoot {
+		return config.Slug(a.Name) + "/" + rootSuffix
+	}
+	return a.SessionName(e.Branch)
 }
 
 // qualifiedName tells apart repos whose folders share a name.
@@ -59,16 +72,20 @@ func (a *App) qualifiedName() string {
 	return filepath.Base(filepath.Dir(a.Root)) + "-" + a.Name
 }
 
-// newSessionName is SessionName unless another repo's session already has it.
-func (a *App) newSessionName(branch string) (string, error) {
-	name := a.SessionName(branch)
+// newSessionName is defaultSession unless another repo's session already has it.
+func (a *App) newSessionName(e Entry) (string, error) {
+	name := a.defaultSession(e)
+	suffix := config.Slug(e.Branch)
+	if e.IsRoot {
+		suffix = rootSuffix
+	}
 	sessions, err := a.Tmux.ManagedSessions()
 	if err != nil {
 		return "", err
 	}
 	for _, s := range sessions {
 		if s.Name == name && git.Canon(s.Repo) != a.Root {
-			return config.Slug(a.qualifiedName()) + "/" + config.Slug(branch), nil
+			return config.Slug(a.qualifiedName()) + "/" + suffix, nil
 		}
 	}
 	return name, nil
@@ -112,10 +129,7 @@ func (a *App) join(wts []git.Worktree, sessions []tmux.Session) []Entry {
 	byPath := map[string]*Entry{}
 	var entries []*Entry
 	for _, wt := range wts {
-		if wt.Path == a.Root {
-			continue
-		}
-		e := &Entry{Branch: wt.Branch, Path: wt.Path, HasWorktree: !wt.Prunable}
+		e := &Entry{Branch: wt.Branch, Path: wt.Path, HasWorktree: !wt.Prunable, IsRoot: wt.Path == a.Root}
 		if wt.Detached {
 			e.Branch = "(detached)"
 		}
@@ -151,15 +165,19 @@ func (a *App) join(wts []git.Worktree, sessions []tmux.Session) []Entry {
 	out := make([]Entry, len(entries))
 	for i, e := range entries {
 		if e.Session == "" {
-			e.Session = a.SessionName(e.Branch)
+			e.Session = a.defaultSession(*e)
 		}
 		out[i] = *e
 	}
 	return out
 }
 
-// less puts sessions needing attention first, longest-waiting at the top.
+// less pins the source folder, then puts sessions needing attention first,
+// longest-waiting at the top.
 func less(a, b *Entry) bool {
+	if a.IsRoot != b.IsRoot {
+		return a.IsRoot
+	}
 	if ra, rb := a.State.Rank(), b.State.Rank(); ra != rb {
 		return ra < rb
 	}
@@ -201,7 +219,8 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 	if _, err := os.Stat(path); err == nil {
 		return Entry{}, fmt.Errorf("%s already exists", path)
 	}
-	session, err := a.newSessionName(opts.Branch)
+	e := Entry{Branch: opts.Branch, Path: path, HasWorktree: true}
+	session, err := a.newSessionName(e)
 	if err != nil {
 		return Entry{}, err
 	}
@@ -232,7 +251,7 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 
 	a.runSetup(path, opts.Branch, opts.Output)
 
-	e := Entry{Branch: opts.Branch, Path: path, Session: session, HasWorktree: true}
+	e.Session = session
 	if err := a.StartSession(&e, opts.Agent); err != nil {
 		return e, err
 	}
@@ -276,8 +295,8 @@ func (a *App) StartSession(e *Entry, agent string) error {
 	} else {
 		agentCmd = withHooks(agentCmd)
 	}
-	if e.Session == a.SessionName(e.Branch) {
-		name, err := a.newSessionName(e.Branch)
+	if e.Session == a.defaultSession(*e) {
+		name, err := a.newSessionName(*e)
 		if err != nil {
 			return err
 		}
@@ -307,6 +326,16 @@ type RemoveOpts struct {
 // Remove tears down the worktree before the session, because the caller is
 // often running inside the session being removed and would be killed with it.
 func (a *App) Remove(e Entry, opts RemoveOpts) error {
+	if e.IsRoot {
+		// The source folder and its branch are never removed, only the session.
+		if opts.DeleteBranch {
+			return errors.New("won't delete the branch checked out in the source folder")
+		}
+		if !e.HasSession {
+			return errors.New("the source folder has no session to stop")
+		}
+		return a.Tmux.KillSession(e.Session)
+	}
 	if e.HasWorktree {
 		if !opts.Force {
 			dirty, err := git.IsDirty(e.Path)

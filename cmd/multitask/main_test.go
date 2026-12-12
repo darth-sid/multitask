@@ -13,6 +13,7 @@ func TestDiffTargetFromCwd(t *testing.T) {
 	dir := git.Canon(t.TempDir())
 	// feat2's path has feat's as a string prefix; only a real parent dir counts.
 	entries := []app.Entry{
+		{Branch: "main", Path: dir, IsRoot: true},
 		{Branch: "feat", Path: filepath.Join(dir, "repo.feat")},
 		{Branch: "feat2", Path: filepath.Join(dir, "repo.feat2")},
 	}
@@ -25,7 +26,7 @@ func TestDiffTargetFromCwd(t *testing.T) {
 		filepath.Join(dir, "repo.feat"):         "feat",
 		filepath.Join(dir, "repo.feat2"):        "feat2",
 		filepath.Join(dir, "repo.feat2", "sub"): "feat2",
-		dir:                                     "",
+		dir:                                     "main", // the source folder contains the worktrees
 	}
 	for cwd, want := range cases {
 		t.Chdir(cwd)

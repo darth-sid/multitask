@@ -163,7 +163,7 @@ func (m model) loadEntries() tea.Cmd {
 // current is the selected worktree; a repo placeholder row is not one.
 func (m model) current() (app.Entry, bool) {
 	row, ok := m.currentRow()
-	if !ok || row.Empty {
+	if !ok || row.Placeholder {
 		return app.Entry{}, false
 	}
 	return row.Entry, true
@@ -180,7 +180,7 @@ func (m model) currentRow() (app.TreeRow, bool) {
 func (m model) repoEntries(row app.TreeRow) []app.Entry {
 	var entries []app.Entry
 	for _, r := range m.rows {
-		if r.Repo == row.Repo && !r.Empty {
+		if r.Repo == row.Repo && !r.Placeholder {
 			entries = append(entries, r.Entry)
 		}
 	}
@@ -254,7 +254,7 @@ func (m model) diffParent(row app.TreeRow, entries []app.Entry, tree, uncommitte
 	if !tree {
 		parent = row.Repo.Parent(entries, row.Branch)
 	}
-	if parent == "" {
+	if parent == "" && !row.IsRoot {
 		return "", fmt.Errorf("no parent branch to diff against")
 	}
 	return parent, nil
@@ -554,6 +554,10 @@ func (m model) updateConfirmDelete(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if !ok || msg.String() != "y" {
 		return m, nil
 	}
+	if e.IsRoot && !e.HasSession {
+		m.setStatus("the source folder has no session to stop", true)
+		return m, nil
+	}
 	m.setStatus("removing "+e.Branch+"…", false)
 	repo := m.rows[m.cursor].Repo
 	return m, func() tea.Msg {
@@ -666,8 +670,8 @@ func (m model) listWidth() int {
 	now := time.Now()
 	for _, r := range m.rows {
 		w = max(w, len(r.Heading)+2)
-		if !r.Empty {
-			w = max(w, ansi.StringWidth(r.Prefix)+len(r.Branch)+len(label(r.Entry, now))+len(counts(r))+7)
+		if !r.Placeholder {
+			w = max(w, ansi.StringWidth(r.Prefix)+len(rowName(r))+len(label(r.Entry, now))+len(counts(r))+7)
 		}
 		if r.Group != "" {
 			w = max(w, len(r.Group)+2)
@@ -702,12 +706,17 @@ func (m model) renderList(w, h int) string {
 	return fitBlock(lines[start:], w, h)
 }
 
+// rowName marks the source folder, whose branch can change under it.
+func rowName(r app.TreeRow) string {
+	if r.IsRoot {
+		return "⌂ " + r.Branch
+	}
+	return r.Branch
+}
+
 func (m model) renderRow(r app.TreeRow, selected bool, w int, now time.Time) string {
-	if r.Empty {
-		text, style := "  no worktrees", dimStyle
-		if r.Err != "" {
-			text, style = "  can't load", errStyle
-		}
+	if r.Placeholder {
+		text, style := "  can't load", errStyle
 		if selected {
 			style = selectedStyle
 		}
@@ -725,7 +734,7 @@ func (m model) renderRow(r app.TreeRow, selected bool, w int, now time.Time) str
 		right = cnt + "  " + lbl
 	}
 	prefixW := ansi.StringWidth(r.Prefix)
-	name := ansi.Truncate(r.Branch, w-prefixW-len(right)-5, "…")
+	name := ansi.Truncate(rowName(r), w-prefixW-len(right)-5, "…")
 	gap := strings.Repeat(" ", max(w-prefixW-4-lipgloss.Width(name)-ansi.StringWidth(right), 1))
 	prefix := dimStyle.Render(r.Prefix)
 	if selected {
@@ -774,12 +783,7 @@ func (m model) renderPreview(w, h int) string {
 		if !ok {
 			return fitBlock(nil, w, h)
 		}
-		lines := []string{titleStyle.Render(row.Repo.Name) + dimStyle.Render(" · "+row.Repo.Root), ""}
-		if row.Err != "" {
-			lines = append(lines, errStyle.Render(row.Err))
-		} else {
-			lines = append(lines, dimStyle.Render("press n to create a worktree"))
-		}
+		lines := []string{titleStyle.Render(row.Repo.Name) + dimStyle.Render(" · "+row.Repo.Root), "", errStyle.Render(row.Err)}
 		return fitBlock(lines, w, h)
 	}
 	if m.previewRole == "diff" {
@@ -810,11 +814,13 @@ func (m model) renderPreview(w, h int) string {
 func (m model) renderDiff(e app.Entry, w, h int) string {
 	loaded := m.diff.path == e.Path && m.diff.uncommitted == m.uncommitted
 	detail := "vs parent"
-	if m.diff.parent != "" {
-		detail = "vs " + m.diff.parent
-	}
-	if m.uncommitted {
+	switch {
+	case m.uncommitted:
 		detail = "uncommitted"
+	case m.diff.parent != "":
+		detail = "vs " + m.diff.parent
+	case loaded && m.diff.err == nil:
+		detail = "uncommitted · no parent branch"
 	}
 	position := ""
 	if loaded && len(m.diff.lines) > 0 {
@@ -854,6 +860,9 @@ func (m model) previewHeader(e app.Entry, detail, right string, w int) []string 
 		}
 	}
 	left := strings.Join(tabs, "") + "  " + titleStyle.Render(e.Branch)
+	if e.IsRoot {
+		left += dimStyle.Render(" ⌂")
+	}
 	if detail != "" {
 		left += dimStyle.Render(" · " + detail)
 	}
@@ -885,6 +894,9 @@ func (m model) renderFooter() string {
 		return m.input.View() + dimStyle.Render("  enter create · esc cancel")
 	case modeConfirmDelete:
 		e, _ := m.current()
+		if e.IsRoot {
+			return fmt.Sprintf("stop the session of the source folder (folder and %s kept)? y/n", e.Branch)
+		}
 		return fmt.Sprintf("remove %s (worktree and session, branch kept)? y/n", e.Branch)
 	}
 	if m.status != "" {

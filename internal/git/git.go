@@ -251,3 +251,22 @@ func DiffCommand(dir string, args ...string) (cmd *exec.Cmd, cleanup func(), err
 	cmd.Env = env
 	return cmd, cleanup, nil
 }
+
+// DefaultBranch is the repo's usual trunk: origin's HEAD if it has a local
+// branch, else main or master, else "".
+func DefaultBranch(repo string) string {
+	if out, err := run(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil {
+		if b := strings.TrimPrefix(out, "origin/"); BranchExists(repo, b) {
+			return b
+		}
+	}
+	for _, b := range Trunks {
+		if BranchExists(repo, b) {
+			return b
+		}
+	}
+	return ""
+}
+
+// Trunks never have a parent branch.
+var Trunks = []string{"main", "master"}
