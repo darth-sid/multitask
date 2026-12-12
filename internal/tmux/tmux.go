@@ -348,3 +348,16 @@ func (c *Client) AddHomeRepo(session, repo string) error {
 	}
 	return c.SetSessionOption(session, OptHomeRepos, strings.Join(append(repos, repo), string(filepath.ListSeparator)))
 }
+
+// CurrentSession is the session of the pane this process runs in, or "".
+func (c *Client) CurrentSession() string {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return ""
+	}
+	out, err := c.run("display-message", "-p", "-t", pane, "#{session_name}")
+	if err != nil {
+		return ""
+	}
+	return out
+}

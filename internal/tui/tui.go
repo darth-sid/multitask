@@ -30,7 +30,7 @@ func Run(ws *app.Workspace) error {
 		return err
 	}
 	if m, ok := final.(model); ok && m.reexec {
-		return syscall.Exec(m.exe, os.Args, os.Environ())
+		return syscall.Exec(m.exe, []string{m.exe, "--inline"}, os.Environ())
 	}
 	return nil
 }

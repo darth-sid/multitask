@@ -42,3 +42,14 @@ func TestDiffTargetFromCwd(t *testing.T) {
 		}
 	}
 }
+
+func TestRootEntryPoints(t *testing.T) {
+	root := rootCmd()
+	if root.Flags().Lookup("inline") == nil {
+		t.Error("the TUI should be runnable in this terminal with --inline")
+	}
+	home, _, err := root.Find([]string{"home"})
+	if err != nil || !home.Hidden {
+		t.Errorf("home should stay as a hidden alias for existing key bindings: %v, hidden=%v", err, home != nil && home.Hidden)
+	}
+}

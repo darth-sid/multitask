@@ -36,11 +36,10 @@ source <(multitask completion zsh)
 
 ```sh
 cd ~/code/myrepo
-multitask home        # opens the TUI in its own tmux session
+multitask             # opens the TUI, in its own tmux session
 ```
 
-One TUI covers all your repos. `multitask` and `multitask home` must be run inside a repo,
-which is added to it.
+One TUI covers all your repos. `multitask` must be run inside a repo, which is added to it.
 
 In the TUI, press `n`, type a branch name and press `enter`: multitask creates the worktree
 and a session with Claude Code running in it. Give the agent a task with `enter` (attach),
@@ -50,8 +49,8 @@ top of the list with ✓ or ●.
 ## Usage
 
 ```sh
-multitask                           # TUI (prints `ls` when piped)
-multitask home                      # keep the TUI running in its own tmux session (one for all repos)
+multitask                           # jump to the TUI, started in its own tmux session if needed (prints `ls` when piped)
+multitask --inline                  # run the TUI in this terminal instead
 multitask new feat/login            # worktree + session (agent window, shell window), then attach
 multitask new fix/bug -a codex -d   # pick an agent, stay detached
 multitask new spike --no-agent      # shell only
@@ -67,7 +66,7 @@ multitask status                    # "1 needs input · 2 done" across all repos
 multitask config                    # show effective config
 ```
 
-Apart from `status`, `home` and the TUI, commands act on the repo you're in.
+Apart from `status` and the TUI, commands act on the repo you're in.
 
 Sessions are named `<repo>/<branch>`. Worktrees go in
 `~/.local/share/multitask/worktrees/<repo>.<branch>` by default (see `worktree_dir`).
@@ -78,7 +77,7 @@ If another repo with the same folder name already has that name, the parent fold
 
 The TUI groups worktrees by repo. It shows the repo you start it from, repos with a running
 multitask session or a worktree in `~/.local/share/multitask/worktrees/`, repos you've run
-`multitask home` in since the home session started, and any in the `repos` setting. `n` and
+`multitask` in since the home session started, and any in the `repos` setting. `n` and
 `b` create in the selected row's repo.
 
 Within each repo, the list shows each agent's state, most urgent first:

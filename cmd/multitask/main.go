@@ -49,14 +49,23 @@ func rootCmd() *cobra.Command {
 		SilenceUsage: true,
 		RunE:         runRoot,
 	}
+	root.Flags().Bool(strings.TrimPrefix(inlineFlag, "--"), false, "run the TUI in this terminal instead of the home tmux session")
 	root.AddCommand(newCmd(), listCmd(), attachCmd(), removeCmd(), diffCmd(), homeCmd(), notifyCmd(), statusCmd(), configCmd())
 	return root
 }
 
-// runRoot opens the TUI when interactive and falls back to `ls` when piped.
+const inlineFlag = "--inline"
+
+// runRoot goes to the home session, where the TUI keeps running, and falls
+// back to `ls` when piped. The TUI runs in this terminal only when asked, or
+// when this terminal is the home session.
 func runRoot(cmd *cobra.Command, args []string) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return runList(cmd, args)
+	}
+	t := tmux.New()
+	if inline, _ := cmd.Flags().GetBool("inline"); !inline && t.CurrentSession() != app.HomeSession {
+		return runHome("")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -175,51 +184,56 @@ func statusCmd() *cobra.Command {
 	}
 }
 
+// homeCmd is kept for the key binding, which tmux servers started by older
+// builds still run; bare `multitask` does the same.
 func homeCmd() *cobra.Command {
 	var client string
 	cmd := &cobra.Command{
-		Use:   "home",
-		Short: "Attach to the tmux session that keeps the TUI running",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cwd, err := os.Getwd()
-			if err != nil {
-				return err
-			}
-			root, err := git.RepoRoot(cwd)
-			if err != nil {
-				return err
-			}
-			t := tmux.New()
-			if !t.HasSession(app.HomeSession) {
-				exe, err := os.Executable()
-				if err != nil {
-					return err
-				}
-				if err := t.NewCommandSession(app.HomeSession, root, exe); err != nil {
-					return err
-				}
-			}
-			// A running TUI learns of a repo with no worktrees only from this.
-			if err := t.AddHomeRepo(app.HomeSession, root); err != nil {
-				return err
-			}
-			// Quitting the TUI ends this session; move the client to the most
-			// recent remaining session instead of detaching it from tmux.
-			if err := t.SetSessionOption(app.HomeSession, "detach-on-destroy", "off"); err != nil {
-				return err
-			}
-			bindHomeKey(t)
-			if client != "" {
-				return t.SwitchNamedClient(client, app.HomeSession)
-			}
-			return t.Attach(app.HomeSession)
-		},
+		Use:    "home",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE:   func(*cobra.Command, []string) error { return runHome(client) },
 	}
 	// Set by the home_key binding, which runs outside any pane.
 	cmd.Flags().StringVar(&client, "client", "", "tmux client to switch")
-	cmd.Flags().MarkHidden("client")
 	return cmd
+}
+
+// runHome attaches to the session that keeps the TUI running, starting it if
+// needed. client is the tmux client to switch, or "" for this terminal.
+func runHome(client string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	root, err := git.RepoRoot(cwd)
+	if err != nil {
+		return err
+	}
+	t := tmux.New()
+	if !t.HasSession(app.HomeSession) {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if err := t.NewCommandSession(app.HomeSession, root, exe, inlineFlag); err != nil {
+			return err
+		}
+	}
+	// A running TUI learns of a repo with no worktrees only from this.
+	if err := t.AddHomeRepo(app.HomeSession, root); err != nil {
+		return err
+	}
+	// Quitting the TUI ends this session; move the client to the most
+	// recent remaining session instead of detaching it from tmux.
+	if err := t.SetSessionOption(app.HomeSession, "detach-on-destroy", "off"); err != nil {
+		return err
+	}
+	bindHomeKey(t)
+	if client != "" {
+		return t.SwitchNamedClient(client, app.HomeSession)
+	}
+	return t.Attach(app.HomeSession)
 }
 
 func newCmd() *cobra.Command {
