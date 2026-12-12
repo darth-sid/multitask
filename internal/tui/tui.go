@@ -24,10 +24,7 @@ const (
 
 func Run(ws *app.Workspace) error {
 	m := newModel(ws)
-	// Start on the repo multitask was run from.
-	if cwd, err := os.Getwd(); err == nil {
-		m.selectedRepo = ws.RootOf(cwd)
-	}
+	m.selectedRepo = ws.Start
 	final, err := tea.NewProgram(m).Run()
 	if err != nil {
 		return err
@@ -499,7 +496,6 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m *model) startNew(base string) tea.Cmd {
 	row, ok := m.currentRow()
 	if !ok {
-		m.setStatus("no repo to create in: run multitask inside one", true)
 		return nil
 	}
 	if row.Err != "" {
@@ -682,7 +678,7 @@ func (m model) listWidth() int {
 
 func (m model) renderList(w, h int) string {
 	if len(m.rows) == 0 {
-		return fitBlock([]string{dimStyle.Render("no repos"), dimStyle.Render("run multitask inside one")}, w, h)
+		return fitBlock(nil, w, h)
 	}
 	now := time.Now()
 	var lines []string

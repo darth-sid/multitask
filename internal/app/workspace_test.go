@@ -57,3 +57,10 @@ func TestWorkspaceRows(t *testing.T) {
 		t.Errorf("after removing the worktree: %+v, %v; want two source folders", rows, err)
 	}
 }
+
+func TestNewWorkspaceRequiresRepo(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := NewWorkspace(t.TempDir()); err == nil {
+		t.Error("NewWorkspace outside a repo should fail")
+	}
+}

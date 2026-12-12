@@ -18,6 +18,8 @@ const HomeSession = "multitask"
 // Workspace is every repository the TUI shows.
 type Workspace struct {
 	Tmux *tmux.Client
+	// Start is the root of the repo the TUI was launched from.
+	Start string
 
 	listed []string
 
@@ -28,27 +30,24 @@ type Workspace struct {
 	apps map[string]*App
 }
 
-// NewWorkspace includes the repo containing dir, if there is one.
+// NewWorkspace starts from the repo containing dir, which it requires.
 func NewWorkspace(dir string) (*Workspace, error) {
+	root, err := git.RepoRoot(dir)
+	if err != nil {
+		return nil, err
+	}
 	cfg, err := config.Load("")
 	if err != nil {
 		return nil, err
 	}
-	w := &Workspace{Tmux: tmux.New(), listed: cfg.Repos, seen: map[string]bool{}, apps: map[string]*App{}}
-	if root, err := git.RepoRoot(dir); err == nil {
-		a, err := Load(root)
-		if err != nil {
-			return nil, err
-		}
-		w.seen[root], w.apps[root] = true, a
+	a, err := Load(root)
+	if err != nil {
+		return nil, err
 	}
-	return w, nil
-}
-
-// RootOf is the root of the repo containing dir, or "".
-func (w *Workspace) RootOf(dir string) string {
-	root, _ := git.RepoRoot(dir)
-	return root
+	return &Workspace{
+		Tmux: tmux.New(), Start: root, listed: cfg.Repos,
+		seen: map[string]bool{root: true}, apps: map[string]*App{root: a},
+	}, nil
 }
 
 // roots finds repositories from running sessions, worktrees in the data

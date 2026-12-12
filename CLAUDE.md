@@ -78,7 +78,8 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 
 ## Decisions
 
-- One TUI and one home session for all repos.
+- One TUI and one home session for all repos. `multitask` and `multitask home` refuse to
+  run outside a repo — each run is what registers a repo with no worktrees or sessions.
 - Plain tmux stays fully usable; the TUI is an optional layer — the tool should fit an
   existing tmux workflow rather than replace it.
 - No database or state files — state in tmux options and git config disappears with the

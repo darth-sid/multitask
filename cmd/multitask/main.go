@@ -186,13 +186,9 @@ func homeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Outside a repo is fine: the TUI shows every repo it can find.
-			root, _ := git.RepoRoot(cwd)
-			dir := root
-			if dir == "" {
-				if dir, err = os.UserHomeDir(); err != nil {
-					return err
-				}
+			root, err := git.RepoRoot(cwd)
+			if err != nil {
+				return err
 			}
 			t := tmux.New()
 			if !t.HasSession(app.HomeSession) {
@@ -200,15 +196,13 @@ func homeCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := t.NewCommandSession(app.HomeSession, dir, exe); err != nil {
+				if err := t.NewCommandSession(app.HomeSession, root, exe); err != nil {
 					return err
 				}
 			}
 			// A running TUI learns of a repo with no worktrees only from this.
-			if root != "" {
-				if err := t.AddHomeRepo(app.HomeSession, root); err != nil {
-					return err
-				}
+			if err := t.AddHomeRepo(app.HomeSession, root); err != nil {
+				return err
 			}
 			// Quitting the TUI ends this session; move the client to the most
 			// recent remaining session instead of detaching it from tmux.
