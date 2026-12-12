@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,7 @@ func StartRoot(t *tmux.Client, dir string) (string, error) {
 			return root, nil
 		}
 	}
-	return "", err
+	return "", fmt.Errorf("%w and no active session", err)
 }
 
 // NewWorkspace starts from StartRoot(dir).

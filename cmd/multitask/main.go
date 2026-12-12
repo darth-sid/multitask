@@ -64,7 +64,12 @@ const inlineFlag = "--inline"
 // when this terminal is the home session.
 func runRoot(cmd *cobra.Command, args []string) error {
 	if client, _ := cmd.Flags().GetString("client"); client != "" {
-		return runHome(client)
+		err := runHome(client)
+		if err != nil {
+			// run-shell would report only the command and its exit status.
+			return tmux.New().ShowMessage(client, "multitask: "+err.Error())
+		}
+		return nil
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return runList(cmd, args)

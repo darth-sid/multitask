@@ -269,6 +269,13 @@ func (c *Client) SwitchNamedClient(client, name string) error {
 	return err
 }
 
+// ShowMessage puts text on a client's status line.
+func (c *Client) ShowMessage(client, text string) error {
+	// display-message expands formats, and "##" is a literal "#".
+	_, err := c.run("display-message", "-c", client, "-d", "4000", strings.ReplaceAll(text, "#", "##"))
+	return err
+}
+
 // BindPrefixKey binds key in the prefix table to a shell command. With no
 // server running there is nothing to bind yet, so that is not an error.
 func (c *Client) BindPrefixKey(key, shellCmd string) error {
