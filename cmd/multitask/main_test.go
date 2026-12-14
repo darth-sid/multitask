@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/darth-sid/multitask/internal/app"
@@ -50,5 +51,16 @@ func TestRootEntryPoints(t *testing.T) {
 	}
 	if f := root.Flags().Lookup("client"); f == nil || !f.Hidden {
 		t.Error("the key binding switches clients through a hidden --client flag")
+	}
+}
+
+func TestNewWantsOneBranchName(t *testing.T) {
+	cmd := newCmd()
+	err := cmd.Args(cmd, []string{"test", "branch"})
+	if err == nil || !strings.Contains(err.Error(), `try "test-branch"`) {
+		t.Errorf("unquoted name with a space: got %v, want a suggestion", err)
+	}
+	if err := cmd.Args(cmd, []string{"test-branch"}); err != nil {
+		t.Errorf("one name: %v", err)
 	}
 }

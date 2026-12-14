@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/darth-sid/multitask/internal/app"
+	"github.com/darth-sid/multitask/internal/config"
 )
 
 func key(t *testing.T, name string) tea.KeyPressMsg {
@@ -198,6 +200,30 @@ func TestFitBlock(t *testing.T) {
 	for i, l := range out {
 		if w := ansi.StringWidth(l); w != 11 {
 			t.Errorf("line %d is %d cells wide, want 11: %q", i, w, l)
+		}
+	}
+}
+
+func TestNewRefusesBadInput(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	repo := &app.App{Root: root, Config: config.Default()}
+
+	for _, input := range []string{"test branch", "fix claude now", "a..b"} {
+		m := newTestModel()
+		m.rows[0].Repo = repo
+		m = press(t, m, "n")
+		m.input.SetValue(input)
+		next, cmd := m.Update(key(t, "enter"))
+		if m = next.(model); cmd != nil || m.mode != modeNew || !m.isErr || m.input.Value() != input {
+			t.Errorf("%q: cmd=%v mode=%v status=%q; want a refusal that keeps the input", input, cmd != nil, m.mode, m.status)
+		}
+	}
+	for _, input := range []string{"feat", "feat codex", "feat none"} {
+		if _, err := parseNew(repo, strings.Fields(input)); err != nil {
+			t.Errorf("parseNew(%q) = %v", input, err)
 		}
 	}
 }

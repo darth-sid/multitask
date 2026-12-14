@@ -57,6 +57,7 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 
 ## Workflow & gotchas
 
+- A bug fix comes with a test that catches the bug: add one, or fix or extend an existing one.
 - End-to-end checks: never touch the user's tmux server. Set `MULTITASK_TMUX_SOCKET=<name>`
   (uses `tmux -L <name>`) and point `XDG_STATE_HOME`, `XDG_DATA_HOME` and `XDG_CONFIG_HOME`
   at temp dirs; work in a scratch repo, then `tmux -L <name> kill-server`.
@@ -78,6 +79,12 @@ go test ./... && git tag vX.Y.Z && git push origin vX.Y.Z
 
 ## Decisions
 
+- A failed `Create` removes everything it made, and `CreateSession` leaves no half-built
+  session — a partial worktree or branch blocks the retry. `setup` failures are only
+  reported: the worktree is usable and can be finished by hand.
+- The agent command is looked up with `type` in an interactive `default-shell` before the
+  session is made — it is typed into a shell, so a typo would otherwise pass unnoticed, and
+  a PATH lookup would refuse aliases and functions.
 - One TUI and one home session for all repos. Bare `multitask` always goes to the home
   session, starting it if needed; `--inline` (what the session itself runs) is the odd path.
   Each run inside a repo registers it, even with no worktrees or sessions. Outside a repo it

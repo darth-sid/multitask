@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -113,7 +114,7 @@ func TestCheckRemove(t *testing.T) {
 		{root, RemoveOpts{Force: true}, nil},
 		{Entry{Branch: "feat"}, RemoveOpts{DeleteBranch: true}, nil},
 	} {
-		if got := CheckRemove(c.e, c.opts); got != c.want {
+		if got := (&App{Root: t.TempDir()}).CheckRemove(c.e, c.opts); got != c.want {
 			t.Errorf("CheckRemove(%+v, %+v) = %v, want %v", c.e, c.opts, got, c.want)
 		}
 	}
@@ -142,5 +143,67 @@ func TestCreateReturnsCanonicalPath(t *testing.T) {
 	}
 	if want := git.Canon(filepath.Join(tmp, "wt", "feat")); e.Path != want {
 		t.Errorf("Path = %q, want %q", e.Path, want)
+	}
+}
+
+func TestCreateRefusesBadBranchNames(t *testing.T) {
+	const socket = "mt-test-refuse"
+	t.Setenv("MULTITASK_TMUX_SOCKET", socket)
+	t.Cleanup(func() { exec.Command("tmux", "-L", socket, "kill-server").Run() })
+
+	root := git.Canon(t.TempDir())
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	dir := filepath.Join(t.TempDir(), "wt")
+	cfg := config.Default()
+	cfg.WorktreeDir = filepath.Join(dir, "{branch}")
+	cfg.DefaultAgent = config.AgentNone
+	a := &App{Root: root, Name: "repo", Config: cfg, Tmux: tmux.New()}
+
+	for _, name := range []string{"test branch", "a..b", "-x", ".x", "x.lock", "x/", "a:b", "@{-1}", "HEAD"} {
+		if _, err := a.Create(CreateOpts{Branch: name}); err == nil {
+			t.Errorf("Create(%q) should be refused", name)
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("a refused name left %s behind", dir)
+	}
+	for _, name := range []string{"test-branch", "feat/a.b", "fix_1"} {
+		if err := a.CheckBranchName(name); err != nil {
+			t.Errorf("CheckBranchName(%q) = %v", name, err)
+		}
+	}
+}
+
+func TestCreateRefusesLookalikesAndUnusedBase(t *testing.T) {
+	root := git.Canon(t.TempDir())
+	gitT(t, root, "init", "-q", "-b", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "init")
+	gitT(t, root, "branch", "feat")
+	gitT(t, root, "update-ref", "refs/remotes/origin/topic", "HEAD")
+	dir := filepath.Join(t.TempDir(), "wt")
+	cfg := config.Default()
+	cfg.WorktreeDir = filepath.Join(dir, "{branch}")
+	a := &App{Root: root, Name: "repo", Config: cfg}
+
+	for _, opts := range []CreateOpts{
+		{Branch: "Feat"},
+		{Branch: "origin/topic"},
+		{Branch: "feat", Base: "main"},
+	} {
+		if _, err := a.Create(opts); err == nil {
+			t.Errorf("Create(%+v) should be refused", opts)
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("a refused create left %s behind", dir)
+	}
+
+	// An existing branch stays usable, even one named like a remote ref.
+	gitT(t, root, "branch", "origin/topic")
+	for _, name := range []string{"feat", "origin/topic", "topic"} {
+		if err := a.CheckBranchName(name); err != nil {
+			t.Errorf("CheckBranchName(%q) = %v", name, err)
+		}
 	}
 }

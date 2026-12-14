@@ -2,8 +2,11 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/darth-sid/multitask/internal/app"
+	"github.com/darth-sid/multitask/internal/config"
 	"github.com/darth-sid/multitask/internal/tmux"
 )
 
@@ -515,7 +519,24 @@ func (m *model) startNew(base string) tea.Cmd {
 	return m.input.Focus()
 }
 
+// parseNew reads "branch [agent]". Only configured agents are accepted, so a
+// space typed into a branch name isn't mistaken for a command to run.
+func parseNew(repo *app.App, fields []string) (app.CreateOpts, error) {
+	opts := app.CreateOpts{Branch: fields[0]}
+	if len(fields) > 1 {
+		opts.Agent = fields[1]
+		_, known := repo.Config.Agents[opts.Agent]
+		if len(fields) > 2 || !known && opts.Agent != config.AgentNone {
+			agents := append(slices.Sorted(maps.Keys(repo.Config.Agents)), config.AgentNone)
+			return opts, fmt.Errorf("no spaces in branch names (try %q); after a space comes an agent: %s",
+				strings.Join(fields, "-"), strings.Join(agents, ", "))
+		}
+	}
+	return opts, repo.CheckBranchName(opts.Branch)
+}
+
 func (m model) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	m.status = ""
 	switch msg.String() {
 	case "esc":
 		m.mode = modeNormal
@@ -523,15 +544,19 @@ func (m model) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		fields := strings.Fields(m.input.Value())
-		m.mode = modeNormal
-		m.input.Blur()
 		if len(fields) == 0 {
+			m.mode = modeNormal
+			m.input.Blur()
 			return m, nil
 		}
-		opts := app.CreateOpts{Branch: fields[0], Base: m.newBase}
-		if len(fields) > 1 {
-			opts.Agent = strings.Join(fields[1:], " ")
+		opts, err := parseNew(m.newRepo, fields)
+		if err != nil {
+			m.setStatus(err.Error(), true)
+			return m, nil
 		}
+		opts.Base = m.newBase
+		m.mode = modeNormal
+		m.input.Blur()
 		m.setStatus("creating "+opts.Branch+"…", false)
 		repo := m.newRepo
 		return m, func() tea.Msg {
@@ -559,7 +584,11 @@ func (m model) updateConfirmDelete(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, func() tea.Msg {
 		err := repo.Remove(e, app.RemoveOpts{})
 		if err != nil {
-			err = fmt.Errorf("%w; use `multitask rm -f %s` to force", err, e.Branch)
+			name := e.Branch
+			if name == "(detached)" {
+				name = filepath.Base(e.Path)
+			}
+			err = fmt.Errorf("%w; use `multitask rm -f %s` to force", err, name)
 		}
 		return doneMsg{status: "removed " + e.Branch, err: err}
 	}
@@ -649,11 +678,15 @@ func (m model) View() tea.View {
 	previewW := m.previewWidth()
 
 	header := titleStyle.Render("multitask") + m.summary()
+	// The footer is taken up by the input, so a refused name is explained here.
+	if m.mode == modeNew && m.isErr && m.status != "" {
+		header = errStyle.Render(m.status)
+	}
 	body := lipgloss.JoinHorizontal(lipgloss.Top,
 		borderStyle.Render(m.renderList(listW, innerH)),
 		borderStyle.Render(m.renderPreview(previewW, innerH)),
 	)
-	v.SetContent(header + "\n" + body + "\n" + ansi.Truncate(m.renderFooter(), m.width, "…"))
+	v.SetContent(ansi.Truncate(header, m.width, "…") + "\n" + body + "\n" + ansi.Truncate(m.renderFooter(), m.width, "…"))
 	return v
 }
 

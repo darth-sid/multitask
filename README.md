@@ -69,6 +69,15 @@ multitask config                    # show effective config
 
 Apart from `status` and the TUI, commands act on the repo you're in.
 
+`new` refuses a name git would reject, one differing only in letter case from a branch, a
+remote branch's name such as `origin/x`, and `--base` for a branch that already exists.
+
+If `new` fails partway, including when your shell can't find the agent's command, it removes the session, worktree and branch it made (an existing
+branch is kept). A failing `setup` command is only reported.
+
+`rm` removes nothing if it would lose work: uncommitted changes, commits on a detached HEAD
+that no branch or tag holds, or, with `-D`, an unmerged branch. `-f` overrides.
+
 Sessions are named `<repo>/<branch>`. Worktrees go in
 `~/.local/share/multitask/worktrees/<repo>.<branch>` by default (see `worktree_dir`).
 If another repo with the same folder name already has that name, the parent folder is added
@@ -101,7 +110,7 @@ stays. It's one checkout, so switching branches also changes the files under an 
 in it. `d` only stops its session, never touching the folder or branch.
 
 `enter` attach (starts stopped sessions; in the diff preview, opens the pager) · `a` attach · `j/k` move · `tab` agent/shell/diff preview ·
-`t` tree/list · `n` new (`branch [agent]`) · `b` new branch off the selected one · `d` remove · `q` quit
+`t` tree/list · `n` new (`branch [agent]`, the agent being a name from `[agents]` or `none`) · `b` new branch off the selected one · `d` remove · `q` quit
 
 `t` switches to a branch tree: each branch sits under the one it was cut from, with
 commits ahead (↑) and behind (↓) it. ↓ means the parent moved on: time to rebase.

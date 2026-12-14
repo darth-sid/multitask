@@ -45,7 +45,7 @@ func (c *Client) argv(args ...string) []string {
 }
 
 func (c *Client) run(args ...string) (string, error) {
-	cmd := exec.Command("tmux", c.argv(args...)...)
+	cmd := exec.Command("tmux", c.argv(literal(args)...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -57,6 +57,18 @@ func (c *Client) run(args ...string) (string, error) {
 		return "", fmt.Errorf("tmux %s: %s", args[0], msg)
 	}
 	return strings.TrimRight(string(out), "\n"), nil
+}
+
+// literal escapes a trailing ";", which tmux would otherwise take as the end of
+// the command and drop from the argument.
+func literal(args []string) []string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		if rest, ok := strings.CutSuffix(a, ";"); ok {
+			out[i] = rest + `\;`
+		}
+	}
+	return out
 }
 
 // exact prevents tmux from prefix-matching session names in targets.
@@ -187,6 +199,18 @@ func (c *Client) HasSession(name string) bool {
 	return err == nil
 }
 
+// DefaultShell is the shell new windows run.
+func (c *Client) DefaultShell() string {
+	// With no server running yet, tmux will take $SHELL.
+	if out, err := c.run("show-options", "-gv", "default-shell"); err == nil && out != "" {
+		return out
+	}
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	return "/bin/sh"
+}
+
 type CreateSpec struct {
 	Name     string
 	Dir      string
@@ -199,7 +223,8 @@ type CreateSpec struct {
 // CreateSession builds an agent window and a shell window. The agent command
 // is typed into an interactive shell rather than run as the window's command,
 // so quitting the agent leaves a usable shell instead of closing the window.
-func (c *Client) CreateSession(spec CreateSpec) error {
+// On failure no session is left behind.
+func (c *Client) CreateSession(spec CreateSpec) (err error) {
 	firstName := "shell"
 	if spec.AgentCmd != "" {
 		firstName = spec.Agent
@@ -208,6 +233,12 @@ func (c *Client) CreateSession(spec CreateSpec) error {
 	if err != nil {
 		return err
 	}
+	// Only now is the session known to be ours to kill.
+	defer func() {
+		if err != nil {
+			_ = c.KillSession(spec.Name)
+		}
+	}()
 
 	opts := map[string]string{
 		OptManaged:  "1",

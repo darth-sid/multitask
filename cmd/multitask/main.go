@@ -240,7 +240,12 @@ func newCmd() *cobra.Command {
 		Short: "Create a worktree and tmux session for a branch",
 		Long: "Create a worktree for <branch> (creating the branch from --base if it doesn't exist)\n" +
 			"and a tmux session with an agent pane and a shell pane.",
-		Args:              cobra.ExactArgs(1),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 1 {
+				return fmt.Errorf("expected one branch name, got %d words: try %q", len(args), strings.Join(args, "-"))
+			}
+			return cobra.ExactArgs(1)(cmd, args)
+		},
 		ValidArgsFunction: completeNewBranch,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			a, err := loadApp()
@@ -433,7 +438,7 @@ func removeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := app.CheckRemove(e, opts); err != nil {
+			if err := a.CheckRemove(e, opts); err != nil {
 				return err
 			}
 			verb := "removing"

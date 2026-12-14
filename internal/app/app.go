@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/darth-sid/multitask/internal/config"
@@ -187,15 +190,37 @@ func less(a, b *Entry) bool {
 	return a.Branch < b.Branch
 }
 
-// Find matches a branch name, session name, or worktree directory name.
+// Find matches a branch name, session name, worktree directory name or slugged
+// branch name. A branch's exact name only ever means that branch: "feat-login"
+// is also the slug of "feat/login".
 func (a *App) Find(name string) (Entry, error) {
 	entries, err := a.List()
 	if err != nil {
 		return Entry{}, err
 	}
-	for _, e := range entries {
-		if e.Branch == name || e.Session == name || filepath.Base(e.Path) == name || config.Slug(e.Branch) == name {
-			return e, nil
+	for i, matches := range []func(Entry) bool{
+		func(e Entry) bool { return e.Branch == name },
+		func(e Entry) bool { return e.Session == name },
+		func(e Entry) bool { return filepath.Base(e.Path) == name },
+		func(e Entry) bool { return config.Slug(e.Branch) == name },
+	} {
+		var found []Entry
+		for _, e := range entries {
+			if matches(e) {
+				found = append(found, e)
+			}
+		}
+		switch {
+		case len(found) == 1:
+			return found[0], nil
+		case len(found) > 1:
+			paths := make([]string, len(found))
+			for j, e := range found {
+				paths[j] = filepath.Base(e.Path)
+			}
+			return Entry{}, fmt.Errorf("%q matches several worktrees, name one of: %s", name, strings.Join(paths, ", "))
+		case i == 0 && git.BranchExists(a.Root, name):
+			return Entry{}, fmt.Errorf("branch %q has no worktree or session", name)
 		}
 	}
 	return Entry{}, fmt.Errorf("no worktree or session matching %q", name)
@@ -208,16 +233,51 @@ type CreateOpts struct {
 	Output io.Writer
 }
 
-func (a *App) Create(opts CreateOpts) (Entry, error) {
+// CheckBranchName refuses a name before anything is created for it.
+func (a *App) CheckBranchName(name string) error {
+	if git.ValidBranchName(a.Root, name) {
+		return a.checkLookalike(name)
+	}
+	if dashed := strings.Join(strings.Fields(name), "-"); dashed != name && git.ValidBranchName(a.Root, dashed) {
+		return fmt.Errorf("branch names can't contain spaces: try %q", dashed)
+	}
+	return fmt.Errorf(`%q isn't a valid branch name: avoid "..", ~^:?*[\ and a leading "-" or "."`, name)
+}
+
+// checkLookalike refuses a new name that would be taken for an existing ref. On
+// a case-insensitive filesystem, git checks out "feat" for "Feat".
+func (a *App) checkLookalike(name string) error {
+	branches, err := git.LocalBranches(a.Root)
+	if err != nil || slices.Contains(branches, name) {
+		return err
+	}
+	for _, b := range branches {
+		if strings.EqualFold(b, name) {
+			return fmt.Errorf("branch %q already exists with different letter case", b)
+		}
+	}
+	if git.RefExists(a.Root, "refs/remotes/"+name) {
+		_, local, _ := strings.Cut(name, "/")
+		return fmt.Errorf("%q is a remote branch: to branch off it, use `multitask new %s -b %s`", name, local, name)
+	}
+	return nil
+}
+
+// Create makes a worktree and its session. If any step fails, everything it made
+// is removed again.
+func (a *App) Create(opts CreateOpts) (_ Entry, err error) {
 	if opts.Branch == "" {
 		return Entry{}, errors.New("branch name required")
+	}
+	if err := a.CheckBranchName(opts.Branch); err != nil {
+		return Entry{}, err
+	}
+	if opts.Base != "" && git.BranchExists(a.Root, opts.Branch) {
+		return Entry{}, fmt.Errorf("branch %q already exists, so a base can't apply to it", opts.Branch)
 	}
 	path, err := a.newWorktreePath(opts.Branch)
 	if err != nil {
 		return Entry{}, err
-	}
-	if _, err := os.Stat(path); err == nil {
-		return Entry{}, fmt.Errorf("%s already exists", path)
 	}
 	e := Entry{Branch: opts.Branch, Path: path, HasWorktree: true}
 	session, err := a.newSessionName(e)
@@ -232,10 +292,26 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 	if base == "" {
 		base = a.Config.BaseBranch
 	}
+	isNew := !git.BranchExists(a.Root, opts.Branch)
+	missing := missingDirs(filepath.Dir(path))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return Entry{}, err
 	}
-	isNew := !git.BranchExists(a.Root, opts.Branch)
+	// Creating the directory claims it, so a rollback only removes what is ours.
+	if err := os.Mkdir(path, 0o755); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return Entry{}, fmt.Errorf("%s already exists", path)
+		}
+		return Entry{}, err
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		if rerr := a.rollback(path, opts.Branch, isNew, missing); rerr != nil {
+			err = fmt.Errorf("%w; cleaning up also failed: %v", err, rerr)
+		}
+	}()
 	if err := git.AddWorktree(a.Root, path, opts.Branch, base); err != nil {
 		return Entry{}, err
 	}
@@ -254,9 +330,39 @@ func (a *App) Create(opts CreateOpts) (Entry, error) {
 
 	e.Session = session
 	if err := a.StartSession(&e, opts.Agent); err != nil {
-		return e, err
+		return Entry{}, err
 	}
 	return e, nil
+}
+
+// rollback undoes a failed Create. The session needs no undoing here, as
+// CreateSession leaves none behind.
+func (a *App) rollback(path, branch string, newBranch bool, madeDirs []string) error {
+	// This fails when git never got as far as registering the worktree.
+	_ = git.RemoveWorktree(a.Root, path, true)
+	errs := []error{os.RemoveAll(path)}
+	if newBranch && git.BranchExists(a.Root, branch) {
+		errs = append(errs, git.DeleteBranch(a.Root, branch, true))
+	}
+	for _, dir := range madeDirs {
+		// Stops at the first directory something else has since used.
+		if os.Remove(dir) != nil {
+			break
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// missingDirs lists dir and its ancestors that don't exist yet, deepest first.
+func missingDirs(dir string) []string {
+	var missing []string
+	for {
+		if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+			return missing
+		}
+		missing = append(missing, dir)
+		dir = filepath.Dir(dir)
+	}
 }
 
 // runSetup failures are reported but not fatal: the worktree exists and the
@@ -294,6 +400,9 @@ func (a *App) StartSession(e *Entry, agent string) error {
 	if agentCmd == "" {
 		agent = ""
 	} else {
+		if commandMissing(a.Tmux.DefaultShell(), e.Path, agentCmd) {
+			return fmt.Errorf("agent %q: command not found: %s", agent, agentCmd)
+		}
 		agentCmd = withHooks(agentCmd)
 	}
 	if e.Session == a.defaultSession(*e) {
@@ -325,12 +434,29 @@ var (
 )
 
 // CheckRemove reports why e can't be removed with opts before anything is done.
-func CheckRemove(e Entry, opts RemoveOpts) error {
+func (a *App) CheckRemove(e Entry, opts RemoveOpts) error {
 	switch {
 	case e.IsRoot && opts.DeleteBranch:
 		return ErrKeepRootBranch
 	case e.IsRoot && !e.HasSession:
 		return ErrNoRootSession
+	case e.IsRoot || opts.Force:
+		return nil
+	}
+	if e.HasWorktree {
+		dirty, err := git.IsDirty(e.Path)
+		if err != nil {
+			return err
+		}
+		if dirty {
+			return fmt.Errorf("%s has uncommitted changes (use --force to discard)", e.Path)
+		}
+		if git.CurrentBranch(e.Path) == "" && !git.HeadReferenced(e.Path) {
+			return fmt.Errorf("%s is detached with commits no branch or tag holds (use --force to discard)", e.Path)
+		}
+	}
+	if opts.DeleteBranch && git.BranchExists(a.Root, e.Branch) && !git.BranchMerged(a.Root, e.Branch) {
+		return fmt.Errorf("branch %q isn't fully merged (use --force to delete it)", e.Branch)
 	}
 	return nil
 }
@@ -343,7 +469,7 @@ type RemoveOpts struct {
 // Remove tears down the worktree before the session, because the caller is
 // often running inside the session being removed and would be killed with it.
 func (a *App) Remove(e Entry, opts RemoveOpts) error {
-	if err := CheckRemove(e, opts); err != nil {
+	if err := a.CheckRemove(e, opts); err != nil {
 		return err
 	}
 	if e.IsRoot {
@@ -351,15 +477,6 @@ func (a *App) Remove(e Entry, opts RemoveOpts) error {
 		return a.Tmux.KillSession(e.Session)
 	}
 	if e.HasWorktree {
-		if !opts.Force {
-			dirty, err := git.IsDirty(e.Path)
-			if err != nil {
-				return err
-			}
-			if dirty {
-				return fmt.Errorf("%s has uncommitted changes (use --force to discard)", e.Path)
-			}
-		}
 		if err := git.RemoveWorktree(a.Root, e.Path, opts.Force); err != nil {
 			return err
 		}

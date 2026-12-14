@@ -84,6 +84,13 @@ func BranchExists(repo, branch string) bool {
 	return err == nil
 }
 
+// ValidBranchName also rejects shorthands such as "@{-1}", which git accepts by
+// expanding them to another name.
+func ValidBranchName(repo, name string) bool {
+	out, err := run(repo, "check-ref-format", "--branch", name)
+	return err == nil && out == name
+}
+
 // AddWorktree checks out branch at path, creating it from base when it doesn't exist.
 func AddWorktree(repo, path, branch, base string) error {
 	args := []string{"worktree", "add"}
@@ -133,6 +140,16 @@ func IsDirty(path string) (bool, error) {
 // Branches lists ref short names under the given prefixes (e.g. refs/heads).
 func Branches(repo string, prefixes ...string) ([]string, error) {
 	out, err := run(repo, append([]string{"for-each-ref", "--format=%(refname:short)"}, prefixes...)...)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}
+
+// LocalBranches lists full branch names. Unlike refname:short, they stay
+// unprefixed when a remote ref has the same name.
+func LocalBranches(repo string) ([]string, error) {
+	out, err := run(repo, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")
 	if err != nil || out == "" {
 		return nil, err
 	}
@@ -209,6 +226,23 @@ func AheadBehind(repo, branch, base string) (ahead, behind int, err error) {
 // RefExists reports whether ref resolves to a commit.
 func RefExists(repo, ref string) bool {
 	_, err := run(repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	return err == nil
+}
+
+// HeadReferenced reports whether some ref holds the commit checked out in dir.
+func HeadReferenced(dir string) bool {
+	out, err := run(dir, "for-each-ref", "--count=1", "--contains", "HEAD")
+	return err == nil && out != ""
+}
+
+// BranchMerged applies the test `git branch -d` does: merged into the branch's
+// upstream if it has one, else into HEAD.
+func BranchMerged(repo, branch string) bool {
+	target := branch + "@{upstream}"
+	if !RefExists(repo, target) {
+		target = "HEAD"
+	}
+	_, err := run(repo, "merge-base", "--is-ancestor", "refs/heads/"+branch, target)
 	return err == nil
 }
 
