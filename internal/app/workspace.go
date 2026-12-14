@@ -21,6 +21,8 @@ type Workspace struct {
 	Tmux *tmux.Client
 	// Start is the root of the repo the TUI was launched from.
 	Start string
+	// Home is set when the TUI is the one in the home session.
+	Home bool
 
 	listed []string
 

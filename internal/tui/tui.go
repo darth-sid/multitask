@@ -73,6 +73,8 @@ type model struct {
 	selected string
 	// selectedRepo is where the cursor goes when selected disappears.
 	selectedRepo string
+	// jump is a session to select once a refresh has listed it.
+	jump string
 
 	// previewRole is "agent", "shell" or "diff".
 	previewRole    string
@@ -122,6 +124,7 @@ type (
 		err    error
 	}
 	attachMsg struct{ session string }
+	jumpMsg   struct{ session string }
 	pagerMsg  struct {
 		cmd     *exec.Cmd
 		cleanup func()
@@ -161,6 +164,29 @@ func (m model) loadEntries() tea.Cmd {
 		rows, err := m.ws.Rows(tree)
 		return entriesMsg{rows: rows, err: err}
 	}
+}
+
+// takeJump picks up the session the user came to the home session from.
+func (m model) takeJump() tea.Cmd {
+	// Moving the cursor under a prompt would change what it acts on.
+	if !m.ws.Home || m.mode != modeNormal {
+		return nil
+	}
+	return func() tea.Msg {
+		if session := m.ws.Tmux.TakeSessionOption(app.HomeSession, tmux.OptJump); session != "" {
+			return jumpMsg{session}
+		}
+		return nil
+	}
+}
+
+func (m *model) jumpTo(session string) (tea.Cmd, bool) {
+	for i, r := range m.rows {
+		if r.HasSession && r.Session == session {
+			return m.moveCursor(i - m.cursor), true
+		}
+	}
+	return nil, false
 }
 
 // current is the selected worktree; a repo placeholder row is not one.
@@ -304,7 +330,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rows = msg.rows
 		m.restoreCursor()
-		return m, nil
+		var cmd tea.Cmd
+		if m.jump != "" {
+			// A session that still isn't listed isn't one of ours.
+			cmd, _ = m.jumpTo(m.jump)
+			m.jump = ""
+		}
+		return m, cmd
 
 	case previewMsg:
 		if e, ok := m.current(); ok && e.Session == msg.session && m.previewRole == msg.role {
@@ -333,9 +365,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case previewTickMsg:
 		if m.previewRole == "diff" {
-			return m, previewTick()
+			return m, tea.Batch(m.takeJump(), previewTick())
 		}
-		return m, tea.Batch(m.capturePreview(), previewTick())
+		return m, tea.Batch(m.takeJump(), m.capturePreview(), previewTick())
+
+	case jumpMsg:
+		if cmd, ok := m.jumpTo(msg.session); ok {
+			return m, cmd
+		}
+		m.jump = msg.session
+		return m, m.loadEntries()
 
 	case doneMsg:
 		if msg.err != nil {
@@ -473,11 +512,16 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.openPager()
 		}
+		role := m.previewRole
 		return m, func() tea.Msg {
 			if !e.HasSession {
 				if err := repo.StartSession(&e, ""); err != nil {
 					return doneMsg{err: err}
 				}
+			}
+			if role != "diff" {
+				// A shell-only session has no agent window; attach to what it has.
+				_ = m.ws.Tmux.SelectWindow(e.Session, role)
 			}
 			return attachMsg{e.Session}
 		}

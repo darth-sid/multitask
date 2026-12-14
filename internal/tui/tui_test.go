@@ -12,6 +12,7 @@ import (
 
 	"github.com/darth-sid/multitask/internal/app"
 	"github.com/darth-sid/multitask/internal/config"
+	"github.com/darth-sid/multitask/internal/tmux"
 )
 
 func key(t *testing.T, name string) tea.KeyPressMsg {
@@ -79,6 +80,53 @@ func TestTabCyclesPreviews(t *testing.T) {
 		if m.previewRole != want {
 			t.Fatalf("previewRole = %q, want %q", m.previewRole, want)
 		}
+	}
+}
+
+func TestAttachOpensPreviewedWindow(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	const socket = "mt-test-attach"
+	t.Setenv("MULTITASK_TMUX_SOCKET", socket)
+	t.Cleanup(func() { exec.Command("tmux", "-L", socket, "kill-server").Run() })
+	c := tmux.New()
+	if err := c.CreateSession(tmux.CreateSpec{Name: "repo/feat", Dir: t.TempDir(), Agent: "a", AgentCmd: "true"}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := newTestModel()
+	m.ws.Tmux = c
+	m.rows[0].Session, m.rows[0].HasSession = "repo/feat", true
+	for _, want := range []string{"shell", "agent"} {
+		for m.previewRole != want {
+			m = press(t, m, "tab")
+		}
+		_, cmd := m.Update(key(t, "enter"))
+		if msg, ok := cmd().(attachMsg); !ok {
+			t.Fatalf("enter on the %s tab: %#v", want, msg)
+		}
+		out, err := exec.Command("tmux", "-L", socket, "display-message", "-p", "-t", "=repo/feat:", "#{@mt_role}").Output()
+		if got := strings.TrimSpace(string(out)); err != nil || got != want {
+			t.Errorf("enter on the %s tab lands in %q, %v", want, got, err)
+		}
+	}
+}
+
+func TestJumpSelectsSessionRow(t *testing.T) {
+	m := newTestModel()
+	m.rows[1].Session, m.rows[1].HasSession = "repo/fix", true
+	next, _ := m.Update(jumpMsg{"repo/fix"})
+	if m = next.(model); m.selected != "/wt/fix" {
+		t.Errorf("selected = %s, want the session's row", m.selected)
+	}
+
+	// A session the list doesn't have yet is selected by the next refresh.
+	next, _ = m.Update(jumpMsg{"repo/new"})
+	rows := append(m.rows, app.TreeRow{Entry: app.Entry{Branch: "new", Path: "/wt/new", Session: "repo/new", HasSession: true}})
+	next, _ = next.(model).Update(entriesMsg{rows: rows})
+	if m = next.(model); m.selected != "/wt/new" || m.jump != "" {
+		t.Errorf("selected = %s, jump = %q; want the new row", m.selected, m.jump)
 	}
 }
 

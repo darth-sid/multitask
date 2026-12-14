@@ -109,7 +109,7 @@ branch it has checked out, like in any worktree. Switch branches there as usual:
 stays. It's one checkout, so switching branches also changes the files under an agent running
 in it. `d` only stops its session, never touching the folder or branch.
 
-`enter` attach (starts stopped sessions; in the diff preview, opens the pager) · `a` attach · `j/k` move · `tab` agent/shell/diff preview ·
+`enter` attach to the previewed window (starts stopped sessions; in the diff preview, opens the pager) · `a` attach · `j/k` move · `tab` agent/shell/diff preview ·
 `t` tree/list · `n` new (`branch [agent]`, the agent being a name from `[agents]` or `none`) · `b` new branch off the selected one · `d` remove · `q` quit
 
 `t` switches to a branch tree: each branch sits under the one it was cut from, with
@@ -126,8 +126,8 @@ the patch. A branch with no parent, like `main`, shows only its uncommitted chan
 the diff preview). `multitask diff` shows the same from any shell.
 
 Inside tmux, `enter` switches client; get back with `prefix + h` (from any session,
-starting home if needed) or `prefix + L`. multitask binds `home_key` on the tmux server
-each time it runs, so no tmux.conf changes are needed.
+starting home if needed, with that session's row selected) or `prefix + L`. multitask binds
+`home_key` on the tmux server each time it runs, so no tmux.conf changes are needed.
 
 ## Config
 

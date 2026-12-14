@@ -87,6 +87,7 @@ func runRoot(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	bindHomeKey(ws.Tmux)
+	ws.Home = t.CurrentSession() == app.HomeSession
 	return tui.Run(ws)
 }
 
@@ -226,6 +227,16 @@ func runHome(client string) error {
 		return err
 	}
 	bindHomeKey(t)
+	// Tells the TUI which row to highlight.
+	from := t.CurrentSession()
+	if client != "" {
+		from = t.ClientSession(client)
+	}
+	if from != "" && from != app.HomeSession {
+		if err := t.SetSessionOption(app.HomeSession, tmux.OptJump, from); err != nil {
+			return err
+		}
+	}
 	if client != "" {
 		return t.SwitchNamedClient(client, app.HomeSession)
 	}

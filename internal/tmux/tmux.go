@@ -26,6 +26,7 @@ const (
 	OptStateAt   = "@mt_state_at"
 	OptRole      = "@mt_role"
 	OptHomeRepos = "@mt_repos"
+	OptJump      = "@mt_jump"
 )
 
 type Client struct {
@@ -342,6 +343,24 @@ func (c *Client) Attach(name string) error {
 // CaptureWindow returns the visible contents (with colours) of the active pane
 // in the session's window tagged with role.
 func (c *Client) CaptureWindow(session, role string) (string, error) {
+	id, err := c.window(session, role)
+	if err != nil {
+		return "", err
+	}
+	return c.run("capture-pane", "-p", "-e", "-t", id)
+}
+
+// SelectWindow makes the window tagged with role the one an attach lands in.
+func (c *Client) SelectWindow(session, role string) error {
+	id, err := c.window(session, role)
+	if err != nil {
+		return err
+	}
+	_, err = c.run("select-window", "-t", id)
+	return err
+}
+
+func (c *Client) window(session, role string) (string, error) {
 	out, err := c.run("list-windows", "-t", exactPane(session), "-F", "#{window_id}\t#{"+OptRole+"}")
 	if err != nil {
 		return "", err
@@ -349,7 +368,7 @@ func (c *Client) CaptureWindow(session, role string) (string, error) {
 	for _, line := range strings.Split(out, "\n") {
 		id, r, _ := strings.Cut(line, "\t")
 		if r == role {
-			return c.run("capture-pane", "-p", "-e", "-t", id)
+			return id, nil
 		}
 	}
 	return "", fmt.Errorf("no %s window", role)
@@ -368,6 +387,30 @@ func (c *Client) NewCommandSession(name, dir string, command ...string) error {
 func (c *Client) SetSessionOption(name, key, value string) error {
 	_, err := c.run("set-option", "-t", exactPane(name), key, value)
 	return err
+}
+
+// TakeSessionOption reads a session option and unsets it, returning "" if unset.
+func (c *Client) TakeSessionOption(name, key string) string {
+	out, err := c.run("show-options", "-q", "-v", "-t", exactPane(name), key)
+	if err != nil || out == "" {
+		return ""
+	}
+	_, _ = c.run("set-option", "-u", "-t", exactPane(name), key)
+	return out
+}
+
+// ClientSession is the session a client is showing, or "".
+func (c *Client) ClientSession(client string) string {
+	out, err := c.run("list-clients", "-F", "#{client_name}\t#{session_name}")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if name, session, _ := strings.Cut(line, "\t"); name == client {
+			return session
+		}
+	}
+	return ""
 }
 
 // HomeRepos lists the repos recorded on the home session.
