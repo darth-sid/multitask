@@ -433,6 +433,11 @@ var (
 	ErrNoRootSession  = errors.New("the source folder has no session to stop")
 )
 
+// UnsafeError is a removal refused because only forcing it would go through.
+type UnsafeError struct{ Reason string }
+
+func (e *UnsafeError) Error() string { return e.Reason + " (use --force to discard)" }
+
 // CheckRemove reports why e can't be removed with opts before anything is done.
 func (a *App) CheckRemove(e Entry, opts RemoveOpts) error {
 	switch {
@@ -443,20 +448,25 @@ func (a *App) CheckRemove(e Entry, opts RemoveOpts) error {
 	case e.IsRoot || opts.Force:
 		return nil
 	}
+	// Every loss is listed, as forcing accepts all of them at once.
+	var losses []string
 	if e.HasWorktree {
 		dirty, err := git.IsDirty(e.Path)
 		if err != nil {
 			return err
 		}
 		if dirty {
-			return fmt.Errorf("%s has uncommitted changes (use --force to discard)", e.Path)
+			losses = append(losses, "uncommitted changes")
 		}
 		if git.CurrentBranch(e.Path) == "" && !git.HeadReferenced(e.Path) {
-			return fmt.Errorf("%s is detached with commits no branch or tag holds (use --force to discard)", e.Path)
+			losses = append(losses, "detached commits no branch or tag holds")
 		}
 	}
 	if opts.DeleteBranch && git.BranchExists(a.Root, e.Branch) && !git.BranchMerged(a.Root, e.Branch) {
-		return fmt.Errorf("branch %q isn't fully merged (use --force to delete it)", e.Branch)
+		losses = append(losses, fmt.Sprintf("branch %q isn't fully merged", e.Branch))
+	}
+	if losses != nil {
+		return &UnsafeError{strings.Join(losses, ", ")}
 	}
 	return nil
 }
@@ -478,6 +488,10 @@ func (a *App) Remove(e Entry, opts RemoveOpts) error {
 	}
 	if e.HasWorktree {
 		if err := git.RemoveWorktree(a.Root, e.Path, opts.Force); err != nil {
+			// git has refusals of its own, such as for submodules.
+			if !opts.Force {
+				return &UnsafeError{err.Error()}
+			}
 			return err
 		}
 	} else if err := git.Prune(a.Root); err != nil {

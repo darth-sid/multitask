@@ -1,11 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -60,7 +60,15 @@ const (
 	modeNormal mode = iota
 	modeNew
 	modeConfirmDelete
+	modeConfirmForce
 )
+
+// removal is held from the prompt on, as a refresh can move the cursor.
+type removal struct {
+	repo  *app.App
+	entry app.Entry
+	opts  app.RemoveOpts
+}
 
 type model struct {
 	ws *app.Workspace
@@ -92,6 +100,10 @@ type model struct {
 	// newBase is the branch to cut from in modeNew; "" uses the configured default.
 	newBase string
 	input   textinput.Model
+	// removal is what modeConfirmDelete and modeConfirmForce ask about.
+	removal removal
+	// refusal is why modeConfirmForce is asking.
+	refusal string
 	status  string
 	isErr   bool
 
@@ -122,6 +134,10 @@ type (
 	doneMsg        struct {
 		status string
 		err    error
+	}
+	refusedMsg struct {
+		removal removal
+		reason  string
 	}
 	attachMsg struct{ session string }
 	jumpMsg   struct{ session string }
@@ -384,6 +400,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.loadEntries()
 
+	case refusedMsg:
+		// Don't take the keyboard from a prompt opened in the meantime.
+		if m.mode != modeNormal {
+			m.setStatus(msg.reason, true)
+			return m, nil
+		}
+		m.mode, m.removal, m.refusal = modeConfirmForce, msg.removal, msg.reason
+		m.setStatus("", false)
+		return m, nil
+
 	case attachMsg:
 		if tmux.InsideTmux() {
 			return m, func() tea.Msg {
@@ -406,6 +432,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateNew(msg)
 		case modeConfirmDelete:
 			return m.updateConfirmDelete(msg)
+		case modeConfirmForce:
+			return m.updateConfirmForce(msg)
 		}
 		return m.updateNormal(msg)
 	}
@@ -534,9 +562,19 @@ func (m model) updateNormal(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.startNew(e.Branch)
-	case "d":
-		if _, ok := m.current(); ok {
-			m.mode = modeConfirmDelete
+	case "d", "D":
+		e, ok := m.current()
+		if !ok {
+			return m, nil
+		}
+		opts := app.RemoveOpts{DeleteBranch: msg.String() == "D"}
+		switch {
+		case e.IsRoot && opts.DeleteBranch:
+			m.setStatus(app.ErrKeepRootBranch.Error(), true)
+		case e.IsRoot && !e.HasSession:
+			m.setStatus("the source folder has no session to stop", true)
+		default:
+			m.mode, m.removal = modeConfirmDelete, removal{m.rows[m.cursor].Repo, e, opts}
 		}
 		return m, nil
 	}
@@ -617,26 +655,31 @@ func (m model) updateNew(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m model) updateConfirmDelete(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.mode = modeNormal
-	e, ok := m.current()
-	if !ok || msg.String() != "y" {
+	if msg.String() != "y" {
 		return m, nil
 	}
-	if e.IsRoot && !e.HasSession {
-		m.setStatus("the source folder has no session to stop", true)
+	m.setStatus("removing "+m.removal.entry.Branch+"…", false)
+	return m, m.removal.run()
+}
+
+func (m model) updateConfirmForce(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	m.mode = modeNormal
+	if msg.String() != "f" {
 		return m, nil
 	}
-	m.setStatus("removing "+e.Branch+"…", false)
-	repo := m.rows[m.cursor].Repo
-	return m, func() tea.Msg {
-		err := repo.Remove(e, app.RemoveOpts{})
-		if err != nil {
-			name := e.Branch
-			if name == "(detached)" {
-				name = filepath.Base(e.Path)
-			}
-			err = fmt.Errorf("%w; use `multitask rm -f %s` to force", err, name)
+	m.removal.opts.Force = true
+	m.setStatus("removing "+m.removal.entry.Branch+"…", false)
+	return m, m.removal.run()
+}
+
+func (r removal) run() tea.Cmd {
+	return func() tea.Msg {
+		err := r.repo.Remove(r.entry, r.opts)
+		var unsafe *app.UnsafeError
+		if errors.As(err, &unsafe) {
+			return refusedMsg{r, unsafe.Reason}
 		}
-		return doneMsg{status: "removed " + e.Branch, err: err}
+		return doneMsg{status: "removed " + r.entry.Branch, err: err}
 	}
 }
 
@@ -968,11 +1011,17 @@ func (m model) renderFooter() string {
 	case modeNew:
 		return m.input.View() + dimStyle.Render("  enter create · esc cancel")
 	case modeConfirmDelete:
-		e, _ := m.current()
+		e := m.removal.entry
 		if e.IsRoot {
 			return fmt.Sprintf("stop the session of the source folder (folder and %s kept)? y/n", e.Branch)
 		}
+		if m.removal.opts.DeleteBranch && e.Branch != "(detached)" {
+			return fmt.Sprintf("remove %s (worktree, session and branch)? y/n", e.Branch)
+		}
 		return fmt.Sprintf("remove %s (worktree and session, branch kept)? y/n", e.Branch)
+	case modeConfirmForce:
+		// The keys come first: a long reason is cut off at the right edge.
+		return errStyle.Render(fmt.Sprintf("force remove %s? f/n · %s", m.removal.entry.Branch, m.refusal))
 	}
 	if m.status != "" {
 		if m.isErr {
@@ -983,5 +1032,5 @@ func (m model) renderFooter() string {
 	if m.previewRole == "diff" {
 		return dimStyle.Render("enter open in pager · a attach · j/k move · J/K ctrl+d/u scroll · u uncommitted/vs parent · tab agent · t tree/list · q quit")
 	}
-	return dimStyle.Render("enter attach · j/k move · tab agent/shell/diff · t tree/list · n new · b branch off · d delete · q quit")
+	return dimStyle.Render("enter attach · j/k move · tab agent/shell/diff · t tree/list · n new · b branch off · d delete · D delete+branch · q quit")
 }

@@ -110,7 +110,9 @@ stays. It's one checkout, so switching branches also changes the files under an 
 in it. `d` only stops its session, never touching the folder or branch.
 
 `enter` attach to the previewed window (starts stopped sessions; in the diff preview, opens the pager) · `a` attach · `j/k` move · `tab` agent/shell/diff preview ·
-`t` tree/list · `n` new (`branch [agent]`, the agent being a name from `[agents]` or `none`) · `b` new branch off the selected one · `d` remove · `q` quit
+`t` tree/list · `n` new (`branch [agent]`, the agent being a name from `[agents]` or `none`) · `b` new branch off the selected one · `d` remove, keeping the branch · `D` remove and delete the branch · `q` quit
+
+If `d` or `D` would lose work, it says what and asks again: `f` forces it, any other key cancels.
 
 `t` switches to a branch tree: each branch sits under the one it was cut from, with
 commits ahead (↑) and behind (↓) it. ↓ means the parent moved on: time to rebase.

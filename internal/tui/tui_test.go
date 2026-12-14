@@ -263,6 +263,41 @@ func TestFitBlock(t *testing.T) {
 	}
 }
 
+func TestRemovePrompts(t *testing.T) {
+	m := press(t, newTestModel(), "D")
+	if m.mode != modeConfirmDelete || !m.removal.opts.DeleteBranch {
+		t.Fatalf("D: mode=%v opts=%+v", m.mode, m.removal.opts)
+	}
+	if got := ansi.Strip(m.renderFooter()); !strings.Contains(got, "session and branch") {
+		t.Errorf("D prompt = %q", got)
+	}
+	if m = press(t, m, "n", "d"); m.removal.opts.DeleteBranch {
+		t.Error("d should keep the branch")
+	}
+
+	refused := refusedMsg{removal: m.removal, reason: "uncommitted changes"}
+	next, _ := press(t, m, "n").Update(refused)
+	m = next.(model)
+	// The cursor moving must not change what f removes.
+	m.cursor = 1
+	if got := ansi.Strip(m.renderFooter()); !strings.Contains(got, "force remove feat? f/n · uncommitted changes") {
+		t.Errorf("force prompt = %q", got)
+	}
+	next, cmd := m.Update(key(t, "f"))
+	if got := next.(model); cmd == nil || !got.removal.opts.Force || got.removal.entry.Branch != "feat" {
+		t.Errorf("f: cmd=%v removal=%+v", cmd != nil, got.removal)
+	}
+	if _, cmd = m.Update(key(t, "y")); cmd != nil {
+		t.Error("only f should force")
+	}
+
+	m = newTestModel()
+	m.rows[0].IsRoot = true
+	if m = press(t, m, "D"); m.mode != modeNormal || !m.isErr {
+		t.Errorf("D on the source folder: mode=%v status=%q", m.mode, m.status)
+	}
+}
+
 func TestNewRefusesBadInput(t *testing.T) {
 	root := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", root).CombinedOutput(); err != nil {

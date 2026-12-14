@@ -1,9 +1,11 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/darth-sid/multitask/internal/git"
@@ -66,8 +68,9 @@ func TestRemoveRefusesBeforeTouchingAnything(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := a.Remove(e, c.opts); err == nil {
-			t.Errorf("Remove(%s) should be refused", c.name)
+		var unsafe *UnsafeError
+		if err := a.Remove(e, c.opts); !errors.As(err, &unsafe) {
+			t.Errorf("Remove(%s) = %v, want a refusal that forcing overrides", c.name, err)
 		}
 		if _, err := os.Stat(e.Path); err != nil {
 			t.Fatalf("Remove(%s) took the worktree anyway: %v", c.name, err)
@@ -79,6 +82,23 @@ func TestRemoveRefusesBeforeTouchingAnything(t *testing.T) {
 	}
 	if exec.Command("git", "-C", a.Root, "show-ref", "--verify", "--quiet", "refs/heads/unmerged").Run() == nil {
 		t.Error("forced removal with -D should delete the branch")
+	}
+
+	// Forcing accepts every loss, so the refusal must name them all.
+	both := add("both", "-b", "both")
+	gitT(t, both, "commit", "-q", "--allow-empty", "-m", "work")
+	if err := os.WriteFile(filepath.Join(both, "new"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, err := a.Find("both")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.Remove(b, RemoveOpts{DeleteBranch: true})
+	for _, want := range []string{"uncommitted", "merged"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Remove(both) = %v, want it to mention %q", err, want)
+		}
 	}
 
 	// Detached at a commit a branch holds loses nothing.
