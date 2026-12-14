@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -59,6 +60,16 @@ func diffLines(n int) []string {
 		lines[i] = "+line"
 	}
 	return lines
+}
+
+func TestInitAsksForWindowSize(t *testing.T) {
+	want := reflect.ValueOf(tea.RequestWindowSize).Pointer()
+	for _, cmd := range newTestModel().Init()().(tea.BatchMsg) {
+		if reflect.ValueOf(cmd).Pointer() == want {
+			return
+		}
+	}
+	t.Error("a resize during startup would be missed")
 }
 
 func TestTabCyclesPreviews(t *testing.T) {

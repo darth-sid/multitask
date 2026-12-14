@@ -142,7 +142,9 @@ func newModel(ws *app.Workspace) model {
 }
 
 func (m model) Init() tea.Cmd {
-	return tea.Batch(m.loadEntries(), m.capturePreview(), listTick(), previewTick())
+	// Bubble Tea misses a resize that lands during startup, as when tmux switches a
+	// client to a just-created session, so ask again once it is listening.
+	return tea.Batch(tea.RequestWindowSize, m.loadEntries(), m.capturePreview(), listTick(), previewTick())
 }
 
 func listTick() tea.Cmd {
