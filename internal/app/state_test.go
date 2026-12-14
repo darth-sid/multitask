@@ -131,3 +131,33 @@ func TestShellQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestAge(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0:                          "0s",
+		59 * time.Second:           "59s",
+		time.Minute:                "1m",
+		time.Hour - time.Second:    "59m",
+		time.Hour:                  "1h",
+		24*time.Hour - time.Second: "23h",
+		24 * time.Hour:             "1d",
+		50 * time.Hour:             "2d",
+	} {
+		if got := Age(d); got != want {
+			t.Errorf("Age(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestStateLabel(t *testing.T) {
+	now := time.Now()
+	since := now.Add(-3 * time.Minute)
+	for state, want := range map[State]string{
+		StateNeedsInput: "needs input 3m",
+		StateWorking:    string(StateWorking),
+	} {
+		if got := (Entry{State: state, Since: since}).StateLabel(now); got != want {
+			t.Errorf("StateLabel(%s) = %q, want %q", state, got, want)
+		}
+	}
+}

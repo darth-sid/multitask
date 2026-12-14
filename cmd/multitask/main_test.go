@@ -64,3 +64,71 @@ func TestNewWantsOneBranchName(t *testing.T) {
 		t.Errorf("one name: %v", err)
 	}
 }
+
+func TestNotifyRejectsUnknownStatesAndIgnoresOtherPanes(t *testing.T) {
+	t.Setenv("TMUX_PANE", "")
+	cmd := notifyCmd()
+	if err := cmd.RunE(cmd, []string{"bogus"}); err == nil {
+		t.Error("want an error for an unknown state")
+	}
+	// "waiting" is still sent by hooks written by older builds.
+	for _, state := range []string{"working", "needs-input", "asked", "done", "waiting"} {
+		if err := cmd.RunE(cmd, []string{state}); err != nil {
+			t.Errorf("notify %s outside tmux: %v", state, err)
+		}
+	}
+}
+
+func TestFinalMessageAsks(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	stdin := os.Stdin
+	t.Cleanup(func() { os.Stdin = stdin })
+
+	for payload, want := range map[string]bool{
+		`{"last_assistant_message":"Should I continue?"}`: true,
+		`{"last_assistant_message":"Done."}`:              false,
+		`not json`:                                        false,
+	} {
+		path := filepath.Join(t.TempDir(), "payload")
+		if err := os.WriteFile(path, []byte(payload), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdin = f
+		if got := finalMessageAsks(); got != want {
+			t.Errorf("finalMessageAsks(%s) = %v, want %v", payload, got, want)
+		}
+		f.Close()
+	}
+}
+
+func TestListColumns(t *testing.T) {
+	for want, e := range map[string]app.Entry{
+		"stopped":  {},
+		"running":  {HasSession: true},
+		"attached": {HasSession: true, Attached: true},
+	} {
+		if got := sessionStatus(e); got != want {
+			t.Errorf("sessionStatus = %q, want %q", got, want)
+		}
+	}
+	if got := commitCounts(app.TreeRow{}); got != "-" {
+		t.Errorf("commitCounts without counts = %q", got)
+	}
+	if got := commitCounts(app.TreeRow{HasCounts: true, Ahead: 2, Behind: 1}); got != "↑2 ↓1" {
+		t.Errorf("commitCounts = %q", got)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := displayPath(app.Entry{Path: filepath.Join(home, "wt"), HasWorktree: true}); got != "~/wt" {
+		t.Errorf("displayPath under home = %q", got)
+	}
+	if got := displayPath(app.Entry{Path: home + "2"}); got != home+"2 (missing)" {
+		t.Errorf("displayPath beside home = %q", got)
+	}
+}

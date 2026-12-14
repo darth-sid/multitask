@@ -4,6 +4,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -139,5 +141,113 @@ func TestDefaultBranch(t *testing.T) {
 	gitT(t, root, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
 	if got := DefaultBranch(root); got != "trunk" {
 		t.Errorf("DefaultBranch = %q, want trunk", got)
+	}
+}
+
+func TestValidBranchName(t *testing.T) {
+	root := newRepo(t)
+	for name, want := range map[string]bool{
+		"feat/a.b": true,
+		"a b":      false,
+		"a..b":     false,
+		"-x":       false,
+		"@{-1}":    false,
+	} {
+		if got := ValidBranchName(root, name); got != want {
+			t.Errorf("ValidBranchName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestRemovingWorktreeAndBranchNeedsForceForUnsavedWork(t *testing.T) {
+	root := newRepo(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	if err := AddWorktree(root, wt, "feat", ""); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, wt, "commit", "-q", "--allow-empty", "-m", "work")
+	if dirty, err := IsDirty(wt); err != nil || dirty {
+		t.Errorf("clean worktree: IsDirty = %v, %v", dirty, err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "new"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := IsDirty(wt); err != nil || !dirty {
+		t.Errorf("untracked file: IsDirty = %v, %v", dirty, err)
+	}
+
+	if err := RemoveWorktree(root, wt, false); err == nil {
+		t.Error("removing a dirty worktree without force should fail")
+	}
+	if err := RemoveWorktree(root, wt, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteBranch(root, "feat", false); err == nil {
+		t.Error("deleting an unmerged branch without force should fail")
+	}
+	if err := DeleteBranch(root, "feat", true); err != nil {
+		t.Fatal(err)
+	}
+	if BranchExists(root, "feat") {
+		t.Error("branch still exists")
+	}
+}
+
+func TestAheadBehindAndMerged(t *testing.T) {
+	root := newRepo(t)
+	gitT(t, root, "branch", "old")
+	gitT(t, root, "checkout", "-q", "-b", "feat")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "on feat")
+	gitT(t, root, "checkout", "-q", "main")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "on main 1")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "on main 2")
+
+	if ahead, behind, err := AheadBehind(root, "feat", "main"); err != nil || ahead != 1 || behind != 2 {
+		t.Errorf("AheadBehind = %d, %d, %v; want 1, 2", ahead, behind, err)
+	}
+	merged := MergedInto(root, "main")
+	if !slices.Contains(merged, "old") || slices.Contains(merged, "feat") {
+		t.Errorf("MergedInto(main) = %v", merged)
+	}
+	if !BranchMerged(root, "old") || BranchMerged(root, "feat") {
+		t.Error("without an upstream, merged means merged into HEAD")
+	}
+	gitT(t, root, "branch", "--set-upstream-to=feat", "old")
+	gitT(t, root, "branch", "-f", "old", "main")
+	if BranchMerged(root, "old") {
+		t.Error("with an upstream, merged means merged into the upstream")
+	}
+}
+
+func TestHeadReferenced(t *testing.T) {
+	root := newRepo(t)
+	if !HeadReferenced(root) {
+		t.Error("a branch holds HEAD")
+	}
+	gitT(t, root, "checkout", "-q", "--detach")
+	gitT(t, root, "commit", "-q", "--allow-empty", "-m", "orphan")
+	if HeadReferenced(root) {
+		t.Error("no ref holds a commit made on a detached HEAD")
+	}
+}
+
+func TestDiffCommandShowsUntrackedWithoutTouchingIndex(t *testing.T) {
+	root := newRepo(t)
+	if err := os.WriteFile(filepath.Join(root, "new"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Empty commits leave no index file, and DiffCommand skips untracked files without one.
+	gitT(t, root, "read-tree", "HEAD")
+	cmd, cleanup, err := DiffCommand(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	out, err := cmd.Output()
+	if err != nil || !strings.Contains(string(out), "+hello") {
+		t.Errorf("diff = %q, %v; want the untracked file", out, err)
+	}
+	if status, err := run(root, "status", "--porcelain"); err != nil || status != "?? new" {
+		t.Errorf("status = %q, %v; want the file still untracked", status, err)
 	}
 }
